@@ -3,14 +3,14 @@ import * as Clipboard from "expo-clipboard";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
-    Image,
-    Linking,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View,
+  Linking,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from "react-native";
+import MapView, { Marker } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Colors } from "../../constants/theme";
 
@@ -20,6 +20,15 @@ const STATUS_STEPS = [
   { label: "Siap Diambil / Diantar", icon: "local-shipping" as const },
   { label: "Selesai", icon: "check-circle" as const },
 ];
+
+const TARGET_LOCATION = {
+  latitude: -7.9151686,
+  longitude: 112.5944006,
+  latitudeDelta: 0.005,
+  longitudeDelta: 0.005,
+};
+
+const MAPS_URL = "https://maps.app.goo.gl/1ayonmxmjreaozc4A?g_st=aw";
 
 export default function KelolaPesananLokasiAdminScreen() {
   const router = useRouter();
@@ -216,24 +225,33 @@ export default function KelolaPesananLokasiAdminScreen() {
               <Text style={styles.cardTitle}>Lokasi Pengantaran</Text>
             </View>
             <View style={styles.coordChip}>
-              <Text style={styles.coordText}>-6.2981, 107.1489</Text>
+              <Text style={styles.coordText}>-7.9133, 112.5841</Text>
             </View>
           </View>
 
-          <View style={styles.mapPreview}>
-            <Image
-              source={{
-                uri: "https://lh3.googleusercontent.com/aida-public/AB6AXuCILYi1lk3FPh4i8Rqy86GwPvpKEGhqSqWypCI9jZGQRV_OR9aVd9tmDHlzN1KgzFA2qJS5xLlRRT4bMfwh3Oxs3QLh_i9a4JC4GWBwCqCPr42ps6jIrv67GqSt5UfQ_LCcbWpGyD_PpmWcq_FfTbiCAxMxrW9TyTxFYuxUOs-gp1t3lXvxfyNYstNcZ1h9ULiTAoRqu86Ij07QbhJ2AWPZVJpMP_EELUAY_snVjJ8r",
-              }}
+          <TouchableOpacity
+            activeOpacity={0.9}
+            style={styles.mapPreview}
+            onPress={() => Linking.openURL(MAPS_URL)}
+          >
+            <MapView
               style={styles.mapImage}
-            />
+              initialRegion={TARGET_LOCATION}
+              scrollEnabled={false}
+              zoomEnabled={false}
+              rotateEnabled={false}
+              pitchEnabled={false}
+              pointerEvents="none"
+            >
+              <Marker coordinate={TARGET_LOCATION} pinColor={Colors.primary} />
+            </MapView>
             <View style={styles.verifiedPill}>
               <View style={styles.greenDot} />
               <Text style={styles.verifiedText}>
                 Pin Pelanggan Terverifikasi
               </Text>
             </View>
-          </View>
+          </TouchableOpacity>
 
           <View style={styles.addressNote}>
             <MaterialIcons name="signpost" size={20} color={Colors.primary} />
@@ -245,9 +263,7 @@ export default function KelolaPesananLokasiAdminScreen() {
 
           <TouchableOpacity
             style={styles.mapsBtn}
-            onPress={() =>
-              Linking.openURL("https://maps.google.com/?q=-6.2981,107.1489")
-            }
+            onPress={() => Linking.openURL(MAPS_URL)}
           >
             <MaterialIcons
               name="directions"

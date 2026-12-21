@@ -1,8 +1,10 @@
 import { MaterialIcons } from "@expo/vector-icons";
+import * as Location from "expo-location";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
-  Image,
+  ActivityIndicator,
+  Alert,
   ScrollView,
   StyleSheet,
   Switch,
@@ -11,6 +13,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import MapView, { Region } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Colors } from "../../constants/theme";
 
@@ -47,14 +50,25 @@ const SERVICES = [
   },
 ];
 
+const INITIAL_REGION: Region = {
+  latitude: -7.9132763,
+  longitude: 112.5841074,
+  latitudeDelta: 0.005,
+  longitudeDelta: 0.005,
+};
+
 export default function BuatPesananScreen() {
   const router = useRouter();
+  const mapRef = useRef<MapView | null>(null);
+
   const [selectedService, setSelectedService] = useState(SERVICES[0]);
   const [qty, setQty] = useState(SERVICES[0].defaultQty);
   const [isDelivery, setIsDelivery] = useState(true);
+  const [region, setRegion] = useState<Region>(INITIAL_REGION);
   const [gpsLabel, setGpsLabel] = useState(
-    "Geser pin untuk sesuaikan titik jemput",
+    "Geser peta untuk sesuaikan titik jemput",
   );
+  const [loadingGps, setLoadingGps] = useState(false);
   const [addressDetail, setAddressDetail] = useState("");
   const [submitted, setSubmitted] = useState(false);
 
@@ -68,6 +82,71 @@ export default function BuatPesananScreen() {
     if (next >= selectedService.step) {
       setQty(next);
     }
+  };
+
+  const updateAddressLabel = async (latitude: number, longitude: number) => {
+    try {
+      const results = await Location.reverseGeocodeAsync({
+        latitude,
+        longitude,
+      });
+      if (results.length > 0) {
+        const place = results[0];
+        const parts = [place.street, place.district, place.city].filter(
+          Boolean,
+        );
+        if (parts.length > 0) {
+          setGpsLabel(parts.join(", "));
+          return;
+        }
+      }
+    } catch {
+      // Fallback ke angka koordinat jika reverse geocode gagal/offline
+    }
+    setGpsLabel(`Titik: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+  };
+
+  const handleUseCurrentLocation = async () => {
+    try {
+      setLoadingGps(true);
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== "granted") {
+        Alert.alert(
+          "Izin Lokasi Ditolak",
+          "Aktifkan izin lokasi di pengaturan perangkat untuk menggunakan GPS saat ini.",
+        );
+        return;
+      }
+
+      const loc = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+
+      const nextRegion: Region = {
+        latitude: loc.coords.latitude,
+        longitude: loc.coords.longitude,
+        latitudeDelta: 0.004,
+        longitudeDelta: 0.004,
+      };
+
+      setRegion(nextRegion);
+      mapRef.current?.animateToRegion(nextRegion, 600);
+      await updateAddressLabel(loc.coords.latitude, loc.coords.longitude);
+    } catch {
+      Alert.alert(
+        "Gagal Mengambil Lokasi",
+        "Pastikan GPS perangkat aktif lalu coba lagi.",
+      );
+    } finally {
+      setLoadingGps(false);
+    }
+  };
+
+  const handleRegionChangeComplete = (newRegion: Region) => {
+    setRegion(newRegion);
+    setGpsLabel(
+      `Titik: ${newRegion.latitude.toFixed(5)}, ${newRegion.longitude.toFixed(5)}`,
+    );
   };
 
   const formatRupiah = (val: number) =>
@@ -247,27 +326,35 @@ export default function BuatPesananScreen() {
               <Text style={styles.sectionTitle}>Lokasi Penjemputan</Text>
               <TouchableOpacity
                 style={styles.gpsBtn}
-                onPress={() =>
-                  setGpsLabel("Lokasi GPS terkunci: Jl. Sudirman No. 45")
-                }
+                disabled={loadingGps}
+                onPress={handleUseCurrentLocation}
               >
-                <MaterialIcons
-                  name="my-location"
-                  size={16}
-                  color={Colors.primary}
-                />
-                <Text style={styles.gpsBtnText}>Gunakan Lokasi Saat Ini</Text>
+                {loadingGps ? (
+                  <ActivityIndicator size="small" color={Colors.primary} />
+                ) : (
+                  <MaterialIcons
+                    name="my-location"
+                    size={16}
+                    color={Colors.primary}
+                  />
+                )}
+                <Text style={styles.gpsBtnText}>
+                  {loadingGps ? "Mencari..." : "Gunakan Lokasi Saat Ini"}
+                </Text>
               </TouchableOpacity>
             </View>
 
             <View style={styles.mapContainer}>
-              <Image
-                source={{
-                  uri: "https://lh3.googleusercontent.com/aida-public/AB6AXuCG6y3jOPtQVBKG9OC5I7VXCA7mYaSRHOcJUYnK6xRGBBF_ifUPB1e-HukmeXlZGwWIXFUL1iLB6Tic5nE_5MXviIKIGu_Xe-dgLBRMD-sacxC1WKT_RkO_4sPJSz9COBWQqdL6acvKqJCcH-FqJ8R2rCh0ZxqkR3w5UI0SV5axUfXkE1b9SRNiCH3X-ZuPUMx6Kt-9ERpdmble_NxCuQL-_wNyOVfiXEVjyipKLkw",
-                }}
+              <MapView
+                ref={mapRef}
                 style={styles.mapImage}
+                initialRegion={region}
+                showsUserLocation
+                showsMyLocationButton={false}
+                onRegionChangeComplete={handleRegionChangeComplete}
               />
-              <View style={styles.pinCenter}>
+
+              <View style={styles.pinCenter} pointerEvents="none">
                 <View style={styles.pinBadge}>
                   <Text style={styles.pinBadgeText}>Titik Jemput</Text>
                 </View>
@@ -277,7 +364,8 @@ export default function BuatPesananScreen() {
                   color={Colors.primary}
                 />
               </View>
-              <View style={styles.gpsPill}>
+
+              <View style={styles.gpsPill} pointerEvents="none">
                 <Text style={styles.gpsPillText} numberOfLines={1}>
                   {gpsLabel}
                 </Text>
@@ -503,7 +591,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   mapImage: { width: "100%", height: "100%" },
-  pinCenter: { position: "absolute", alignItems: "center" },
+  pinCenter: {
+    position: "absolute",
+    alignItems: "center",
+    transform: [{ translateY: -20 }],
+  },
   pinBadge: {
     backgroundColor: Colors.surfaceContainerHighest,
     paddingHorizontal: 10,
