@@ -1,69 +1,45 @@
 import { MaterialIcons } from "@expo/vector-icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import axios from "axios";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
-    Modal,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View,
+  ActivityIndicator,
+  Alert,
+  Modal,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Colors } from "../../constants/theme";
-
-interface ServiceItem {
-  id: string;
-  name: string;
-  unit: "kg" | "pcs";
-  price: number;
-  duration: number;
-  icon: keyof typeof MaterialIcons.glyphMap;
-}
-
-const INITIAL_SERVICES: ServiceItem[] = [
-  {
-    id: "1",
-    name: "Cuci Komplit Kiloan",
-    unit: "kg",
-    price: 7000,
-    duration: 24,
-    icon: "local-laundry-service",
-  },
-  {
-    id: "2",
-    name: "Cuci Kering",
-    unit: "kg",
-    price: 5000,
-    duration: 12,
-    icon: "dry-cleaning",
-  },
-  {
-    id: "3",
-    name: "Setrika",
-    unit: "kg",
-    price: 5000,
-    duration: 12,
-    icon: "iron",
-  },
-  {
-    id: "4",
-    name: "Cuci Satuan",
-    unit: "pcs",
-    price: 15000,
-    duration: 48,
-    icon: "checkroom",
-  },
-];
+import { servicesApi } from "@/api/endpoint";
+import { useNetworkStatus } from "@/hooks/useNetworkStatus";
+import type { ServiceDTO, ServiceUnit } from "@/types/api";
 
 export default function ManajemenLayananTarifScreen() {
   const router = useRouter();
-  const [services, setServices] = useState<ServiceItem[]>(INITIAL_SERVICES);
+  const queryClient = useQueryClient();
+  const { isOffline } = useNetworkStatus();
+
+  const {
+    data: services = [],
+    isLoading,
+    isRefetching,
+    refetch,
+  } = useQuery<ServiceDTO[]>({
+    queryKey: ["services"],
+    queryFn: () => servicesApi.getAll(),
+  });
+
   const [modalVisible, setModalVisible] = useState(false);
-  const [editId, setEditId] = useState<string | null>(null);
+  const [editId, setEditId] = useState<number | null>(null);
   const [name, setName] = useState("");
-  const [unit, setUnit] = useState<"kg" | "pcs">("kg");
+  const [unit, setUnit] = useState<ServiceUnit>("kg");
   const [price, setPrice] = useState("");
   const [duration, setDuration] = useState("");
 
@@ -76,52 +52,80 @@ export default function ManajemenLayananTarifScreen() {
     setModalVisible(true);
   };
 
-  const openEditModal = (item: ServiceItem) => {
+  const openEditModal = (item: ServiceDTO) => {
     setEditId(item.id);
-    setName(item.name);
+    setName(item.service_name);
     setUnit(item.unit);
-    setPrice(String(item.price));
-    setDuration(String(item.duration));
+    setPrice(String(item.price_per_unit));
+    setDuration(String(item.estimated_hours));
     setModalVisible(true);
   };
 
-  const handleDelete = (id: string) => {
-    setServices((prev) => prev.filter((item) => item.id !== id));
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      const payload = {
+        service_name: name.trim(),
+        unit,
+        price_per_unit: Number(price),
+        estimated_hours: Number(duration),
+      };
+      return editId
+        ? servicesApi.update(editId, payload)
+        : servicesApi.create(payload);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["services"] });
+      setModalVisible(false);
+    },
+    onError: (err) => {
+      const msg =
+        axios.isAxiosError(err) && err.response?.data?.message
+          ? err.response.data.message
+          : "Gagal menyimpan layanan.";
+      Alert.alert("Gagal", msg);
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) => servicesApi.remove(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["services"] });
+    },
+    onError: (err) => {
+      const msg =
+        axios.isAxiosError(err) && err.response?.status === 409
+          ? err.response.data?.message ||
+            "Layanan tidak dapat dihapus karena sudah digunakan pada pesanan."
+          : "Gagal menghapus layanan.";
+      Alert.alert("Tidak Dapat Dihapus", msg);
+    },
+  });
+
+  const confirmDelete = (srv: ServiceDTO) => {
+    Alert.alert(
+      "Hapus Layanan",
+      `Yakin ingin menghapus "${srv.service_name}"?`,
+      [
+        { text: "Batal", style: "cancel" },
+        {
+          text: "Hapus",
+          style: "destructive",
+          onPress: () => deleteMutation.mutate(srv.id),
+        },
+      ]
+    );
   };
 
   const handleSave = () => {
-    if (!name.trim() || !price || !duration) return;
-    const numericPrice = Number(price);
-    const numericDuration = Number(duration);
-
-    if (editId) {
-      setServices((prev) =>
-        prev.map((item) =>
-          item.id === editId
-            ? {
-                ...item,
-                name: name.trim(),
-                unit,
-                price: numericPrice,
-                duration: numericDuration,
-              }
-            : item,
-        ),
-      );
-    } else {
-      setServices((prev) => [
-        ...prev,
-        {
-          id: String(Date.now()),
-          name: name.trim(),
-          unit,
-          price: numericPrice,
-          duration: numericDuration,
-          icon: "local-laundry-service",
-        },
-      ]);
+    if (!name.trim() || !price || !duration) {
+      Alert.alert("Validasi", "Semua kolom wajib diisi.");
+      return;
     }
-    setModalVisible(false);
+    if (Number(price) <= 0 || Number(duration) <= 0) {
+      Alert.alert("Validasi", "Harga dan durasi harus bernilai positif.");
+      return;
+    }
+    saveMutation.mutate();
   };
 
   return (
@@ -129,14 +133,23 @@ export default function ManajemenLayananTarifScreen() {
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle} numberOfLines={1}>
-          Laundry Services & Pricing Management
+          Manajemen Layanan & Tarif
         </Text>
         <View style={styles.avatarCircle}>
           <MaterialIcons name="person" size={18} color={Colors.onPrimary} />
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefetching}
+            onRefresh={() => void refetch()}
+            tintColor={Colors.primary}
+          />
+        }
+      >
         {/* Top Summary & Add CTA */}
         <View style={styles.topBar}>
           <View>
@@ -145,104 +158,118 @@ export default function ManajemenLayananTarifScreen() {
               {services.length} Layanan Tersedia
             </Text>
           </View>
-          <TouchableOpacity style={styles.addBtn} onPress={openAddModal}>
+          <TouchableOpacity
+            style={[styles.addBtn, isOffline && { opacity: 0.6 }]}
+            disabled={isOffline}
+            onPress={openAddModal}
+          >
             <MaterialIcons name="add" size={20} color={Colors.onPrimary} />
             <Text style={styles.addBtnText}>Tambah Layanan</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Service List */}
-        {services.map((srv) => {
-          const isKg = srv.unit === "kg";
-          return (
-            <View key={srv.id} style={styles.serviceCard}>
-              <View style={styles.serviceLeft}>
-                <View
-                  style={[
-                    styles.iconBox,
-                    {
-                      backgroundColor: isKg
-                        ? "rgba(142, 213, 255, 0.15)"
-                        : "rgba(86, 229, 169, 0.15)",
-                    },
-                  ]}
-                >
-                  <MaterialIcons
-                    name={srv.icon}
-                    size={24}
-                    color={isKg ? Colors.primary : Colors.tertiary}
-                  />
-                </View>
+        {isLoading && services.length === 0 ? (
+          <ActivityIndicator
+            size="large"
+            color={Colors.primary}
+            style={{ marginVertical: 32 }}
+          />
+        ) : (
+          services.map((srv) => {
+            const isKg = srv.unit === "kg";
+            return (
+              <View key={srv.id} style={styles.serviceCard}>
+                <View style={styles.serviceLeft}>
+                  <View
+                    style={[
+                      styles.iconBox,
+                      {
+                        backgroundColor: isKg
+                          ? "rgba(142, 213, 255, 0.15)"
+                          : "rgba(86, 229, 169, 0.15)",
+                      },
+                    ]}
+                  >
+                    <MaterialIcons
+                      name={isKg ? "local-laundry-service" : "checkroom"}
+                      size={24}
+                      color={isKg ? Colors.primary : Colors.tertiary}
+                    />
+                  </View>
 
-                <View style={{ flex: 1, gap: 4 }}>
-                  <View style={styles.titleRow}>
-                    <Text style={styles.serviceName} numberOfLines={1}>
-                      {srv.name}
-                    </Text>
-                    <View
-                      style={[
-                        styles.unitBadge,
-                        {
-                          backgroundColor: isKg
-                            ? "rgba(142, 213, 255, 0.15)"
-                            : "rgba(86, 229, 169, 0.15)",
-                        },
-                      ]}
-                    >
-                      <Text
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <View style={styles.titleRow}>
+                      <Text style={styles.serviceName} numberOfLines={1}>
+                        {srv.service_name}
+                      </Text>
+                      <View
                         style={[
-                          styles.unitBadgeText,
-                          { color: isKg ? Colors.primary : Colors.tertiary },
+                          styles.unitBadge,
+                          {
+                            backgroundColor: isKg
+                              ? "rgba(142, 213, 255, 0.15)"
+                              : "rgba(86, 229, 169, 0.15)",
+                          },
                         ]}
                       >
-                        {srv.unit.toUpperCase()}
-                      </Text>
+                        <Text
+                          style={[
+                            styles.unitBadgeText,
+                            { color: isKg ? Colors.primary : Colors.tertiary },
+                          ]}
+                        >
+                          {srv.unit.toUpperCase()}
+                        </Text>
+                      </View>
                     </View>
-                  </View>
 
-                  <View style={styles.metaRow}>
-                    <Text style={styles.priceText}>
-                      Rp {srv.price.toLocaleString("id-ID")} / {srv.unit}
-                    </Text>
-                    <View style={styles.durationWrap}>
-                      <MaterialIcons
-                        name="schedule"
-                        size={15}
-                        color={Colors.onSurfaceVariant}
-                      />
-                      <Text style={styles.durationText}>
-                        {srv.duration} Jam
+                    <View style={styles.metaRow}>
+                      <Text style={styles.priceText}>
+                        Rp {Math.round(srv.price_per_unit).toLocaleString("id-ID")}{" "}
+                        / {srv.unit}
                       </Text>
+                      <View style={styles.durationWrap}>
+                        <MaterialIcons
+                          name="schedule"
+                          size={15}
+                          color={Colors.onSurfaceVariant}
+                        />
+                        <Text style={styles.durationText}>
+                          {srv.estimated_hours} Jam
+                        </Text>
+                      </View>
                     </View>
                   </View>
                 </View>
-              </View>
 
-              <View style={styles.actionBtns}>
-                <TouchableOpacity
-                  style={styles.circleAction}
-                  onPress={() => openEditModal(srv)}
-                >
-                  <MaterialIcons
-                    name="edit"
-                    size={20}
-                    color={Colors.onSurfaceVariant}
-                  />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.circleAction}
-                  onPress={() => handleDelete(srv.id)}
-                >
-                  <MaterialIcons
-                    name="delete"
-                    size={20}
-                    color={Colors.onSurfaceVariant}
-                  />
-                </TouchableOpacity>
+                <View style={styles.actionBtns}>
+                  <TouchableOpacity
+                    style={[styles.circleAction, isOffline && { opacity: 0.5 }]}
+                    disabled={isOffline}
+                    onPress={() => openEditModal(srv)}
+                  >
+                    <MaterialIcons
+                      name="edit"
+                      size={20}
+                      color={Colors.onSurfaceVariant}
+                    />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.circleAction, isOffline && { opacity: 0.5 }]}
+                    disabled={isOffline}
+                    onPress={() => confirmDelete(srv)}
+                  >
+                    <MaterialIcons
+                      name="delete"
+                      size={20}
+                      color={Colors.onSurfaceVariant}
+                    />
+                  </TouchableOpacity>
+                </View>
               </View>
-            </View>
-          );
-        })}
+            );
+          })
+        )}
       </ScrollView>
 
       {/* Bottom Sheet Modal */}
@@ -346,15 +373,25 @@ export default function ManajemenLayananTarifScreen() {
               </View>
 
               <TouchableOpacity
-                style={styles.submitModalBtn}
+                style={[
+                  styles.submitModalBtn,
+                  saveMutation.isPending && { opacity: 0.6 },
+                ]}
+                disabled={saveMutation.isPending}
                 onPress={handleSave}
               >
-                <MaterialIcons
-                  name="check-circle"
-                  size={20}
-                  color={Colors.onPrimary}
-                />
-                <Text style={styles.submitModalText}>Simpan Layanan</Text>
+                {saveMutation.isPending ? (
+                  <ActivityIndicator size="small" color={Colors.onPrimary} />
+                ) : (
+                  <>
+                    <MaterialIcons
+                      name="check-circle"
+                      size={20}
+                      color={Colors.onPrimary}
+                    />
+                    <Text style={styles.submitModalText}>Simpan Layanan</Text>
+                  </>
+                )}
               </TouchableOpacity>
             </View>
           </View>

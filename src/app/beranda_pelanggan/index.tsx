@@ -1,58 +1,118 @@
+import { ordersApi } from "@/api/endpoint";
+import { useAuth } from "@/context/AuthContext";
+import { useNetworkStatus } from "@/hooks/useNetworkStatus";
+import type { OrderDTO, OrderStatus } from "@/types/api";
 import { MaterialIcons } from "@expo/vector-icons";
+import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View,
+  ActivityIndicator,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Colors } from "../../constants/theme";
 
-const HISTORY_ITEMS = [
-  {
-    id: "ML-20261118-042",
-    desc: "18 Nov 2026 • Cuci Kering 2.0 kg",
-    price: "Rp 14.000",
-  },
-  {
-    id: "ML-20261112-019",
-    desc: "12 Nov 2026 • Cuci Komplit 5.0 kg",
-    price: "Rp 35.000",
-  },
-  {
-    id: "ML-20261105-008",
-    desc: "05 Nov 2026 • Setrika Saja 3.0 kg",
-    price: "Rp 21.000",
-  },
-];
+const STATUS_LABEL: Record<OrderStatus, string> = {
+  queued: "ANTRE",
+  processing: "DIPROSES",
+  ready: "SIAP",
+  completed: "SELESAI",
+};
+
+const STATUS_STEP_INDEX: Record<OrderStatus, number> = {
+  queued: 0,
+  processing: 1,
+  ready: 2,
+  completed: 3,
+};
+
+const formatRupiah = (val: number) =>
+  "Rp " + Math.round(val).toLocaleString("id-ID");
+
+const formatDateShort = (iso: string) => {
+  const date = new Date(iso);
+  return date.toLocaleDateString("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+};
 
 export default function BerandaPelangganScreen() {
   const router = useRouter();
-  const [showOfflineBanner, setShowOfflineBanner] = useState(true);
-  const [hasUnreadNotif, setHasUnreadNotif] = useState(true);
+  const { user, logout } = useAuth();
+  const { isOffline } = useNetworkStatus();
+  const [hasUnreadNotif, setHasUnreadNotif] = useState(false);
+
+  const {
+    data: orders = [],
+    isLoading,
+    isRefetching,
+    refetch,
+  } = useQuery<OrderDTO[]>({
+    queryKey: ["orders"],
+    queryFn: () => ordersApi.getAll(),
+  });
+
+  const activeOrders = useMemo(
+    () => orders.filter((o) => o.status !== "completed"),
+    [orders],
+  );
+
+  const completedOrders = useMemo(
+    () => orders.filter((o) => o.status === "completed"),
+    [orders],
+  );
+
+  const primaryActive = activeOrders[0] ?? null;
+  const activeStep = primaryActive
+    ? STATUS_STEP_INDEX[primaryActive.status]
+    : 0;
+
+  const handleLogout = async () => {
+    await logout();
+    router.replace("/login_akun");
+  };
+
+  const openOrderDetail = (orderId: number) => {
+    router.push({
+      pathname: "/nota_digital_detail_pesanan",
+      params: { id: String(orderId) },
+    });
+  };
 
   return (
     <SafeAreaView style={styles.container}>
       {/* Top App Bar */}
       <View style={styles.topBar}>
-        <TouchableOpacity style={styles.iconBtn} onPress={() => router.back()}>
-          <MaterialIcons
-            name="arrow-back-ios-new"
-            size={20}
-            color={Colors.onSurface}
-          />
+        <TouchableOpacity style={styles.iconBtn} onPress={handleLogout}>
+          <MaterialIcons name="logout" size={22} color={Colors.onSurface} />
         </TouchableOpacity>
         <View style={styles.avatarCircle}>
           <MaterialIcons name="person" size={18} color={Colors.onPrimary} />
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefetching}
+            onRefresh={() => {
+              refetch;
+            }}
+            tintColor={Colors.primary}
+          />
+        }
+      >
         {/* Offline Banner */}
-        {showOfflineBanner && (
+        {isOffline && (
           <View style={styles.offlineBanner}>
             <View style={styles.offlineLeft}>
               <MaterialIcons name="wifi-off" size={20} color={Colors.primary} />
@@ -60,25 +120,15 @@ export default function BerandaPelangganScreen() {
                 Mode Offline: Menampilkan data tersimpan
               </Text>
             </View>
-            <TouchableOpacity
-              style={styles.closeBannerBtn}
-              onPress={() => setShowOfflineBanner(false)}
-            >
-              <MaterialIcons
-                name="close"
-                size={18}
-                color={Colors.onSurfaceVariant}
-              />
-            </TouchableOpacity>
           </View>
         )}
 
         {/* Greeting & Notification */}
         <View style={styles.greetingRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.greetingSub}>Selamat pagi,</Text>
+            <Text style={styles.greetingSub}>Selamat datang,</Text>
             <Text style={styles.greetingName} numberOfLines={1}>
-              Halo, Budi Santoso
+              Halo, {user?.name ?? "Pelanggan"}
             </Text>
           </View>
           <TouchableOpacity
@@ -111,7 +161,7 @@ export default function BerandaPelangganScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.ctaTitle}>Pesan Laundry Sekarang</Text>
               <Text style={styles.ctaSub}>
-                Jemput gratis • Estimasi selesai 24 jam
+                Jemput gratis • Pantau status real-time
               </Text>
             </View>
           </View>
@@ -122,159 +172,189 @@ export default function BerandaPelangganScreen() {
           />
         </TouchableOpacity>
 
-        {/* Pesanan Aktif */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Pesanan Aktif</Text>
-            <Text style={styles.sectionBadge}>1 BERJALAN</Text>
-          </View>
-
-          <TouchableOpacity
-            style={styles.activeOrderCard}
-            activeOpacity={0.85}
-            onPress={() => router.push("/nota_digital_detail_pesanan")}
-          >
-            <View style={styles.orderHeaderRow}>
-              <View style={styles.orderIdWrap}>
-                <MaterialIcons
-                  name="receipt-long"
-                  size={18}
-                  color={Colors.primary}
-                />
-                <Text style={styles.orderIdText}>ML-20261121-001</Text>
-              </View>
-              <View style={styles.statusPill}>
-                <Text style={styles.statusPillText}>DIPROSES</Text>
-              </View>
-            </View>
-
-            <View style={styles.orderDetailBox}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.serviceName}>
-                  Cuci Komplit Kiloan - 3.5 kg
-                </Text>
-                <Text style={styles.estText}>
-                  Estimasi selesai: Hari ini, 17:00 WIB
-                </Text>
-              </View>
-              <View style={{ alignItems: "flex-end" }}>
-                <Text style={styles.totalLabel}>Total</Text>
-                <Text style={styles.totalPrice}>Rp 24.500</Text>
-              </View>
-            </View>
-
-            {/* 4-Step Progress Tracker */}
-            <View style={styles.stepperGrid}>
-              <View style={styles.stepItem}>
-                <View
-                  style={[
-                    styles.stepIcon,
-                    { backgroundColor: "rgba(86, 229, 169, 0.2)" },
-                  ]}
-                >
-                  <MaterialIcons
-                    name="check-circle"
-                    size={18}
-                    color={Colors.tertiary}
-                  />
-                </View>
-                <Text style={[styles.stepLabel, { color: Colors.tertiary }]}>
-                  Antre
+        {/* Loading State */}
+        {isLoading && orders.length === 0 ? (
+          <ActivityIndicator
+            size="large"
+            color={Colors.primary}
+            style={{ marginVertical: 32 }}
+          />
+        ) : (
+          <>
+            {/* Pesanan Aktif */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>Pesanan Aktif</Text>
+                <Text style={styles.sectionBadge}>
+                  {activeOrders.length} BERJALAN
                 </Text>
               </View>
 
-              <View style={styles.stepItem}>
-                <View
-                  style={[styles.stepIcon, { backgroundColor: Colors.primary }]}
+              {primaryActive ? (
+                <TouchableOpacity
+                  style={styles.activeOrderCard}
+                  activeOpacity={0.85}
+                  onPress={() => openOrderDetail(primaryActive.id)}
                 >
-                  <MaterialIcons
-                    name="dry-cleaning"
-                    size={18}
-                    color={Colors.onPrimary}
-                  />
-                </View>
-                <Text style={[styles.stepLabel, { color: Colors.primary }]}>
-                  Diproses
-                </Text>
-              </View>
+                  <View style={styles.orderHeaderRow}>
+                    <View style={styles.orderIdWrap}>
+                      <MaterialIcons
+                        name="receipt-long"
+                        size={18}
+                        color={Colors.primary}
+                      />
+                      <Text style={styles.orderIdText}>
+                        {primaryActive.order_code}
+                      </Text>
+                    </View>
+                    <View style={styles.statusPill}>
+                      <Text style={styles.statusPillText}>
+                        {STATUS_LABEL[primaryActive.status]}
+                      </Text>
+                    </View>
+                  </View>
 
-              <View style={styles.stepItem}>
-                <View
-                  style={[
-                    styles.stepIcon,
-                    { backgroundColor: Colors.surfaceContainerHighest },
-                  ]}
-                >
-                  <MaterialIcons
-                    name="inventory-2"
-                    size={18}
-                    color={Colors.onSurfaceVariant}
-                  />
-                </View>
-                <Text style={styles.stepLabel}>Siap Diambil/Diantar</Text>
-              </View>
+                  <View style={styles.orderDetailBox}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.serviceName}>
+                        {primaryActive.service?.service_name ??
+                          "Layanan Laundry"}{" "}
+                        - {primaryActive.weight_or_qty}{" "}
+                        {primaryActive.service?.unit ?? "kg"}
+                      </Text>
+                      <Text style={styles.estText}>
+                        {primaryActive.is_delivery
+                          ? "Antar-Jemput"
+                          : "Ambil Sendiri"}{" "}
+                        • {formatDateShort(primaryActive.created_at)}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: "flex-end" }}>
+                      <Text style={styles.totalLabel}>Total</Text>
+                      <Text style={styles.totalPrice}>
+                        {formatRupiah(primaryActive.total_price)}
+                      </Text>
+                    </View>
+                  </View>
 
-              <View style={styles.stepItem}>
-                <View
-                  style={[
-                    styles.stepIcon,
-                    { backgroundColor: Colors.surfaceContainerHighest },
-                  ]}
-                >
-                  <MaterialIcons
-                    name="verified"
-                    size={18}
-                    color={Colors.onSurfaceVariant}
-                  />
-                </View>
-                <Text style={styles.stepLabel}>Selesai</Text>
-              </View>
-            </View>
-          </TouchableOpacity>
-        </View>
-
-        {/* Riwayat Nota Digital */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Riwayat Nota Digital</Text>
-            <TouchableOpacity
-              onPress={() => router.push("/nota_digital_desain_pesanan")}
-            >
-              <Text style={styles.seeAllText}>Lihat Semua</Text>
-            </TouchableOpacity>
-          </View>
-
-          {HISTORY_ITEMS.map((item) => (
-            <TouchableOpacity
-              key={item.id}
-              style={styles.historyCard}
-              activeOpacity={0.8}
-              onPress={() => router.push("/nota_digital_desain_pesanan")}
-            >
-              <View style={styles.historyLeft}>
-                <View style={styles.historyIcon}>
-                  <MaterialIcons
-                    name="receipt"
-                    size={20}
-                    color={Colors.tertiary}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.historyId}>{item.id}</Text>
-                  <Text style={styles.historyDesc} numberOfLines={1}>
-                    {item.desc}
+                  {/* 4-Step Progress Tracker */}
+                  <View style={styles.stepperGrid}>
+                    {[
+                      { label: "Antre", icon: "hourglass-top" as const },
+                      { label: "Diproses", icon: "dry-cleaning" as const },
+                      {
+                        label: "Siap Diambil/Diantar",
+                        icon: "inventory-2" as const,
+                      },
+                      { label: "Selesai", icon: "verified" as const },
+                    ].map((step, idx) => {
+                      const isDone = idx < activeStep;
+                      const isCurrent = idx === activeStep;
+                      return (
+                        <View key={step.label} style={styles.stepItem}>
+                          <View
+                            style={[
+                              styles.stepIcon,
+                              isDone && {
+                                backgroundColor: "rgba(86, 229, 169, 0.2)",
+                              },
+                              isCurrent && { backgroundColor: Colors.primary },
+                              !isDone &&
+                                !isCurrent && {
+                                  backgroundColor:
+                                    Colors.surfaceContainerHighest,
+                                },
+                            ]}
+                          >
+                            <MaterialIcons
+                              name={isDone ? "check-circle" : step.icon}
+                              size={18}
+                              color={
+                                isDone
+                                  ? Colors.tertiary
+                                  : isCurrent
+                                    ? Colors.onPrimary
+                                    : Colors.onSurfaceVariant
+                              }
+                            />
+                          </View>
+                          <Text
+                            style={[
+                              styles.stepLabel,
+                              isDone && { color: Colors.tertiary },
+                              isCurrent && { color: Colors.primary },
+                            ]}
+                          >
+                            {step.label}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                </TouchableOpacity>
+              ) : (
+                <View style={styles.emptyCard}>
+                  <Text style={styles.emptyText}>
+                    Belum ada pesanan aktif saat ini.
                   </Text>
                 </View>
+              )}
+            </View>
+
+            {/* Riwayat Nota Digital */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>Riwayat Nota Digital</Text>
+                <Text style={styles.seeAllText}>
+                  {completedOrders.length} SELESAI
+                </Text>
               </View>
-              <View style={styles.historyRight}>
-                <Text style={styles.historyPrice}>{item.price}</Text>
-                <View style={styles.doneBadge}>
-                  <Text style={styles.doneBadgeText}>SELESAI</Text>
+
+              {completedOrders.length > 0 ? (
+                completedOrders.map((item) => (
+                  <TouchableOpacity
+                    key={item.id}
+                    style={styles.historyCard}
+                    activeOpacity={0.8}
+                    onPress={() => openOrderDetail(item.id)}
+                  >
+                    <View style={styles.historyLeft}>
+                      <View style={styles.historyIcon}>
+                        <MaterialIcons
+                          name="receipt"
+                          size={20}
+                          color={Colors.tertiary}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.historyId}>{item.order_code}</Text>
+                        <Text style={styles.historyDesc} numberOfLines={1}>
+                          {formatDateShort(item.created_at)} •{" "}
+                          {item.service?.service_name ?? "Laundry"}{" "}
+                          {item.weight_or_qty} {item.service?.unit ?? "kg"}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.historyRight}>
+                      <Text style={styles.historyPrice}>
+                        {formatRupiah(item.total_price)}
+                      </Text>
+                      <View style={styles.doneBadge}>
+                        <Text style={styles.doneBadgeText}>SELESAI</Text>
+                      </View>
+                    </View>
+                  </TouchableOpacity>
+                ))
+              ) : (
+                <View style={styles.emptyCard}>
+                  <Text style={styles.emptyText}>
+                    Riwayat pesanan yang selesai akan muncul di sini.
+                  </Text>
                 </View>
-              </View>
-            </TouchableOpacity>
-          ))}
-        </View>
+              )}
+            </View>
+          </>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -315,14 +395,6 @@ const styles = StyleSheet.create({
   },
   offlineLeft: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
   offlineText: { fontSize: 12, color: Colors.onSurfaceVariant, flex: 1 },
-  closeBannerBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: Colors.surfaceContainerHighest,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   greetingRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -428,6 +500,13 @@ const styles = StyleSheet.create({
     color: Colors.onSurfaceVariant,
     textAlign: "center",
   },
+  emptyCard: {
+    backgroundColor: Colors.surfaceContainer,
+    borderRadius: 16,
+    padding: 20,
+    alignItems: "center",
+  },
+  emptyText: { fontSize: 13, color: Colors.onSurfaceVariant },
   historyCard: {
     backgroundColor: Colors.surfaceContainer,
     borderRadius: 16,

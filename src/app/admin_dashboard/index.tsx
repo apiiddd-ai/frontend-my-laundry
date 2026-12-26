@@ -1,8 +1,16 @@
+import { ordersApi } from "@/api/endpoint";
+import { useAuth } from "@/context/AuthContext";
+import { useNetworkStatus } from "@/hooks/useNetworkStatus";
+import type { OrderDTO, OrderStatus } from "@/types/api";
+import { openWhatsAppChat } from "@/utils/deepLinking";
 import { MaterialIcons } from "@expo/vector-icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
-  Linking,
+  ActivityIndicator,
+  Alert,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,101 +20,104 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Colors } from "../../constants/theme";
 
-type OrderStatus = "antre" | "diproses" | "siap" | "selesai";
-
-const INITIAL_ORDERS = [
-  {
-    id: "ML-20261121-001",
-    status: "diproses" as OrderStatus,
-    customer: "Budi Santoso • 0812-3456-7890",
-    phone: "6281234567890",
-    service: "Cuci Komplit – 4 kg",
-    delivery: "Antar-Jemput",
-    deliveryIcon: "local-shipping" as const,
-    total: "Rp 28.000",
-    cta: "Tandai Siap",
-  },
-  {
-    id: "ML-20261121-002",
-    status: "antre" as OrderStatus,
-    customer: "Siti Rahmawati • 0857-9912-4401",
-    phone: "6285799124401",
-    service: "Setrika Saja – 3 kg",
-    delivery: "Ambil Sendiri",
-    deliveryIcon: "storefront" as const,
-    total: "Rp 15.000",
-    cta: "Mulai Cuci",
-  },
-  {
-    id: "ML-20261121-003",
-    status: "siap" as OrderStatus,
-    customer: "Andi Wijaya • 0813-7788-1122",
-    phone: "6281377881122",
-    service: "Cuci Kering Express – 5 kg",
-    delivery: "Antar-Jemput",
-    deliveryIcon: "local-shipping" as const,
-    total: "Rp 45.000",
-    cta: "Selesaikan",
-  },
-  {
-    id: "ML-20261120-019",
-    status: "selesai" as OrderStatus,
-    customer: "Dewi Lestari • 0821-5500-9876",
-    phone: "6282155009876",
-    service: "Bedcover & Selimut – 2 pcs",
-    delivery: "Ambil Sendiri",
-    deliveryIcon: "storefront" as const,
-    total: "Rp 36.000",
-    cta: "",
-  },
-];
-
 const FILTERS: { key: "semua" | OrderStatus; label: string }[] = [
   { key: "semua", label: "Semua" },
-  { key: "antre", label: "Antre" },
-  { key: "diproses", label: "Diproses" },
-  { key: "siap", label: "Siap" },
-  { key: "selesai", label: "Selesai" },
+  { key: "queued", label: "Antre" },
+  { key: "processing", label: "Diproses" },
+  { key: "ready", label: "Siap" },
+  { key: "completed", label: "Selesai" },
 ];
+
+const STATUS_LABEL: Record<OrderStatus, string> = {
+  queued: "ANTRE",
+  processing: "DIPROSES",
+  ready: "SIAP",
+  completed: "SELESAI",
+};
+
+const NEXT_STATUS: Partial<
+  Record<OrderStatus, { next: OrderStatus; cta: string }>
+> = {
+  queued: { next: "processing", cta: "Mulai Cuci" },
+  processing: { next: "ready", cta: "Tandai Siap" },
+  ready: { next: "completed", cta: "Selesaikan" },
+};
+
+const formatRupiah = (val: number) =>
+  "Rp " + Math.round(val).toLocaleString("id-ID");
 
 export default function AdminDashboardScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const { logout } = useAuth();
+  const { isOffline } = useNetworkStatus();
   const [filter, setFilter] = useState<"semua" | OrderStatus>("semua");
-  const [orders, setOrders] = useState(INITIAL_ORDERS);
 
-  const advanceOrder = (id: string) => {
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.id !== id) return o;
-        if (o.status === "antre")
-          return { ...o, status: "diproses", cta: "Tandai Siap" };
-        if (o.status === "diproses")
-          return { ...o, status: "siap", cta: "Selesaikan" };
-        if (o.status === "siap") return { ...o, status: "selesai", cta: "" };
-        return o;
-      }),
-    );
+  const {
+    data: orders = [],
+    isLoading,
+    isRefetching,
+    refetch,
+  } = useQuery<OrderDTO[]>({
+    queryKey: ["orders"],
+    queryFn: () => ordersApi.getAll(),
+  });
+
+  const updateStatusMutation = useMutation({
+    mutationFn: ({ id, status }: { id: number; status: OrderStatus }) =>
+      ordersApi.updateStatus(id, status),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+    },
+    onError: () => {
+      Alert.alert("Gagal", "Tidak dapat memperbarui status pesanan.");
+    },
+  });
+
+  const metrics = useMemo(() => {
+    return {
+      queued: orders.filter((o) => o.status === "queued").length,
+      processing: orders.filter((o) => o.status === "processing").length,
+      ready: orders.filter((o) => o.status === "ready").length,
+    };
+  }, [orders]);
+
+  const filtered = useMemo(
+    () =>
+      filter === "semua" ? orders : orders.filter((o) => o.status === filter),
+    [orders, filter],
+  );
+
+  const handleLogout = async () => {
+    await logout();
+    router.replace("/login_akun");
   };
-
-  const filtered =
-    filter === "semua" ? orders : orders.filter((o) => o.status === filter);
 
   return (
     <SafeAreaView style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Admin Order Dashboard</Text>
-        <View style={styles.avatarCircle}>
-          <MaterialIcons name="person" size={18} color={Colors.onPrimary} />
-        </View>
+        <TouchableOpacity style={styles.avatarCircle} onPress={handleLogout}>
+          <MaterialIcons name="logout" size={18} color={Colors.onPrimary} />
+        </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefetching}
+            onRefresh={() => void refetch()}
+            tintColor={Colors.primary}
+          />
+        }
+      >
         {/* Top Summary Metrics */}
         <View style={styles.metricsRow}>
           <TouchableOpacity
             style={styles.metricCard}
-            onPress={() => setFilter("antre")}
+            onPress={() => setFilter("queued")}
           >
             <View style={styles.metricTop}>
               <View
@@ -124,14 +135,14 @@ export default function AdminDashboardScreen() {
               <Text style={styles.metricLabel}>ANTRE</Text>
             </View>
             <View style={styles.metricBottom}>
-              <Text style={styles.metricVal}>5</Text>
+              <Text style={styles.metricVal}>{metrics.queued}</Text>
               <Text style={styles.metricUnit}>order</Text>
             </View>
           </TouchableOpacity>
 
           <TouchableOpacity
             style={styles.metricCard}
-            onPress={() => setFilter("diproses")}
+            onPress={() => setFilter("processing")}
           >
             <View style={styles.metricTop}>
               <View
@@ -152,7 +163,7 @@ export default function AdminDashboardScreen() {
             </View>
             <View style={styles.metricBottom}>
               <Text style={[styles.metricVal, { color: Colors.primary }]}>
-                8
+                {metrics.processing}
               </Text>
               <Text style={styles.metricUnit}>order</Text>
             </View>
@@ -160,7 +171,7 @@ export default function AdminDashboardScreen() {
 
           <TouchableOpacity
             style={styles.metricCard}
-            onPress={() => setFilter("siap")}
+            onPress={() => setFilter("ready")}
           >
             <View style={styles.metricTop}>
               <View
@@ -181,7 +192,7 @@ export default function AdminDashboardScreen() {
             </View>
             <View style={styles.metricBottom}>
               <Text style={[styles.metricVal, { color: Colors.tertiary }]}>
-                3
+                {metrics.ready}
               </Text>
               <Text style={styles.metricUnit}>order</Text>
             </View>
@@ -211,7 +222,13 @@ export default function AdminDashboardScreen() {
         </ScrollView>
 
         {/* Order Cards */}
-        {filtered.length === 0 ? (
+        {isLoading && orders.length === 0 ? (
+          <ActivityIndicator
+            size="large"
+            color={Colors.primary}
+            style={{ marginVertical: 32 }}
+          />
+        ) : filtered.length === 0 ? (
           <View style={styles.emptyBox}>
             <MaterialIcons
               name="dry-cleaning"
@@ -224,88 +241,128 @@ export default function AdminDashboardScreen() {
             </Text>
           </View>
         ) : (
-          filtered.map((order) => (
-            <TouchableOpacity
-              key={order.id}
-              style={[
-                styles.orderCard,
-                order.status === "selesai" && { opacity: 0.85 },
-              ]}
-              activeOpacity={0.85}
-              onPress={() => router.push("/kelola_pesanan_lokasi_admin")}
-            >
-              <View style={styles.cardTop}>
-                <Text style={styles.orderCode}>{order.id}</Text>
-                <View style={styles.statusChip}>
-                  <Text style={styles.statusChipText}>
-                    {order.status.toUpperCase()}
-                  </Text>
-                </View>
-              </View>
+          filtered.map((order) => {
+            const transition = NEXT_STATUS[order.status];
+            const customerPhone = order.customer?.phone_number ?? "";
+            const isUpdating =
+              updateStatusMutation.isPending &&
+              updateStatusMutation.variables?.id === order.id;
 
-              <Text style={styles.customerName} numberOfLines={1}>
-                {order.customer}
-              </Text>
-
-              <View style={styles.serviceRow}>
-                <Text style={styles.serviceText} numberOfLines={1}>
-                  {order.service}
-                </Text>
-                <View style={styles.deliveryChip}>
-                  <MaterialIcons
-                    name={order.deliveryIcon}
-                    size={14}
-                    color={Colors.onSurfaceVariant}
-                  />
-                  <Text style={styles.deliveryChipText}>{order.delivery}</Text>
-                </View>
-              </View>
-
-              <View style={styles.cardBottom}>
-                <View>
-                  <Text style={styles.totalHint}>Total Biaya</Text>
-                  <Text style={styles.totalVal}>{order.total}</Text>
-                </View>
-
-                {order.status === "selesai" ? (
-                  <View style={styles.lunasRow}>
-                    <MaterialIcons
-                      name="payments"
-                      size={16}
-                      color={Colors.tertiary}
-                    />
-                    <Text style={styles.lunasText}>Lunas</Text>
+            return (
+              <TouchableOpacity
+                key={order.id}
+                style={[
+                  styles.orderCard,
+                  order.status === "completed" && { opacity: 0.85 },
+                ]}
+                activeOpacity={0.85}
+                onPress={() =>
+                  router.push({
+                    pathname: "/kelola_pesanan_lokasi_admin",
+                    params: { id: String(order.id) },
+                  })
+                }
+              >
+                <View style={styles.cardTop}>
+                  <Text style={styles.orderCode}>{order.order_code}</Text>
+                  <View style={styles.statusChip}>
+                    <Text style={styles.statusChipText}>
+                      {STATUS_LABEL[order.status]}
+                    </Text>
                   </View>
-                ) : (
-                  <View style={styles.actionsRow}>
-                    <TouchableOpacity
-                      style={styles.waIconBtn}
-                      onPress={() =>
-                        Linking.openURL(`https://wa.me/${order.phone}`)
-                      }
-                    >
+                </View>
+
+                <Text style={styles.customerName} numberOfLines={1}>
+                  {order.customer?.name ?? "Pelanggan"} • {customerPhone || "-"}
+                </Text>
+
+                <View style={styles.serviceRow}>
+                  <Text style={styles.serviceText} numberOfLines={1}>
+                    {order.service?.service_name ?? "Layanan Laundry"} –{" "}
+                    {order.weight_or_qty} {order.service?.unit ?? "kg"}
+                  </Text>
+                  <View style={styles.deliveryChip}>
+                    <MaterialIcons
+                      name={order.is_delivery ? "local-shipping" : "storefront"}
+                      size={14}
+                      color={Colors.onSurfaceVariant}
+                    />
+                    <Text style={styles.deliveryChipText}>
+                      {order.is_delivery ? "Antar-Jemput" : "Ambil Sendiri"}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.cardBottom}>
+                  <View>
+                    <Text style={styles.totalHint}>Total Biaya</Text>
+                    <Text style={styles.totalVal}>
+                      {formatRupiah(order.total_price)}
+                    </Text>
+                  </View>
+
+                  {order.status === "completed" || !transition ? (
+                    <View style={styles.lunasRow}>
                       <MaterialIcons
-                        name="chat"
-                        size={20}
+                        name="check-circle"
+                        size={16}
                         color={Colors.tertiary}
                       />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.advanceBtn}
-                      onPress={() => advanceOrder(order.id)}
-                    >
-                      <Text style={styles.advanceBtnText}>{order.cta}</Text>
-                      <MaterialIcons
-                        name="arrow-forward"
-                        size={18}
-                        color={Colors.onPrimary}
-                      />
-                    </TouchableOpacity>
-                  </View>
-                )}
-              </View>
-            </TouchableOpacity>
-          ))
+                      <Text style={styles.lunasText}>Selesai</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.actionsRow}>
+                      {customerPhone ? (
+                        <TouchableOpacity
+                          style={styles.waIconBtn}
+                          onPress={() =>
+                            openWhatsAppChat(customerPhone, order.order_code)
+                          }
+                        >
+                          <MaterialIcons
+                            name="chat"
+                            size={20}
+                            color={Colors.tertiary}
+                          />
+                        </TouchableOpacity>
+                      ) : null}
+                      <TouchableOpacity
+                        style={[
+                          styles.advanceBtn,
+                          (isOffline || isUpdating) && { opacity: 0.6 },
+                        ]}
+                        disabled={isOffline || isUpdating}
+                        onPress={() =>
+                          updateStatusMutation.mutate({
+                            id: order.id,
+                            status: transition.next,
+                          })
+                        }
+                      >
+                        {isUpdating ? (
+                          <ActivityIndicator
+                            size="small"
+                            color={Colors.onPrimary}
+                          />
+                        ) : (
+                          <>
+                            <Text style={styles.advanceBtnText}>
+                              {transition.cta}
+                            </Text>
+                            <MaterialIcons
+                              name="arrow-forward"
+                              size={18}
+                              color={Colors.onPrimary}
+                            />
+                          </>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </View>
+              </TouchableOpacity>
+            );
+          })
         )}
       </ScrollView>
 

@@ -1,34 +1,117 @@
+import { ordersApi } from "@/api/endpoint";
+import type { OrderDTO, OrderStatus } from "@/types/api";
+import { openWhatsAppChat } from "@/utils/deepLinking";
 import { MaterialIcons } from "@expo/vector-icons";
+import { useQuery } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import {
-  Image,
-  Linking,
+  ActivityIndicator,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from "react-native";
+import MapView, { Marker } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Colors } from "../../constants/theme";
 
+// Sesuaikan dengan nomor WhatsApp admin (akun seeder default: 6281234567890)
+const ADMIN_WA_PHONE = "6281234567890";
+
+const STATUS_LABEL: Record<OrderStatus, string> = {
+  queued: "ANTRE",
+  processing: "DIPROSES",
+  ready: "SIAP",
+  completed: "SELESAI",
+};
+
+const TIMELINE_STEPS: {
+  key: OrderStatus;
+  title: string;
+  icon: keyof typeof MaterialIcons.glyphMap;
+  mutedDesc: string;
+}[] = [
+  {
+    key: "queued",
+    title: "Antre",
+    icon: "hourglass-top",
+    mutedDesc: "Menunggu masuk antrean",
+  },
+  {
+    key: "processing",
+    title: "Diproses",
+    icon: "local-laundry-service",
+    mutedDesc: "Menunggu proses pencucian",
+  },
+  {
+    key: "ready",
+    title: "Siap Diambil / Diantar",
+    icon: "inventory-2",
+    mutedDesc: "Menunggu proses selesai",
+  },
+  {
+    key: "completed",
+    title: "Selesai",
+    icon: "verified",
+    mutedDesc: "Menunggu konfirmasi",
+  },
+];
+
+const formatRupiah = (val: number) =>
+  "Rp " + Math.round(val).toLocaleString("id-ID");
+
+const formatDateTime = (iso?: string) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return d.toLocaleString("id-ID", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
+
 export default function NotaDigitalDetailPesananScreen() {
   const router = useRouter();
+  const { id } = useLocalSearchParams<{ id?: string }>();
+  const orderId = Number(id);
   const [copied, setCopied] = useState(false);
 
+  const {
+    data: order,
+    isLoading,
+    isRefetching,
+    refetch,
+  } = useQuery<OrderDTO>({
+    queryKey: ["order", orderId],
+    queryFn: () => ordersApi.getById(orderId),
+    enabled: Number.isFinite(orderId) && orderId > 0,
+  });
+
   const handleCopy = async () => {
-    await Clipboard.setStringAsync("ML-20261121-001");
+    if (!order) return;
+    await Clipboard.setStringAsync(order.order_code);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
 
   const handleWhatsApp = () => {
-    Linking.openURL(
-      "https://wa.me/6281234567890?text=Halo%20Admin%20MyLaundry,%20saya%20ingin%20tanya%20pesanan%20ML-20261121-001",
-    );
+    if (!order) return;
+    openWhatsAppChat(ADMIN_WA_PHONE, order.order_code);
   };
+
+  const getLogTime = (status: OrderStatus) => {
+    const found = order?.status_logs?.find((l) => l.status === status);
+    return found ? formatDateTime(found.created_at) : null;
+  };
+
+  const currentIdx = order
+    ? TIMELINE_STEPS.findIndex((s) => s.key === order.status)
+    : 0;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -42,233 +125,259 @@ export default function NotaDigitalDetailPesananScreen() {
           />
         </TouchableOpacity>
         <Text style={styles.headerTitle} numberOfLines={1}>
-          Digital Receipt & Order Detail
+          Nota Digital & Detail Pesanan
         </Text>
         <View style={styles.avatarCircle}>
           <MaterialIcons name="person" size={18} color={Colors.onPrimary} />
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Receipt Card */}
-        <View style={styles.receiptCard}>
-          <View style={styles.codeRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.smallLabel}>KODE PESANAN</Text>
-              <TouchableOpacity style={styles.copyRow} onPress={handleCopy}>
-                <Text style={styles.codeText}>ML-20261121-001</Text>
-                <MaterialIcons
-                  name="content-copy"
-                  size={18}
-                  color={Colors.primary}
-                />
-                {copied && (
-                  <View style={styles.copiedBadge}>
-                    <Text style={styles.copiedText}>Tersalin</Text>
-                  </View>
-                )}
-              </TouchableOpacity>
+      {isLoading || !order ? (
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator size="large" color={Colors.primary} />
+        </View>
+      ) : (
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefetching}
+              onRefresh={() => void refetch()}
+              tintColor={Colors.primary}
+            />
+          }
+        >
+          {/* Receipt Card */}
+          <View style={styles.receiptCard}>
+            <View style={styles.codeRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.smallLabel}>KODE PESANAN</Text>
+                <TouchableOpacity style={styles.copyRow} onPress={handleCopy}>
+                  <Text style={styles.codeText}>{order.order_code}</Text>
+                  <MaterialIcons
+                    name="content-copy"
+                    size={18}
+                    color={Colors.primary}
+                  />
+                  {copied && (
+                    <View style={styles.copiedBadge}>
+                      <Text style={styles.copiedText}>Tersalin</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              </View>
+              <View style={styles.activeBadge}>
+                <Text style={styles.activeBadgeText}>
+                  {STATUS_LABEL[order.status]}
+                </Text>
+              </View>
             </View>
-            <View style={styles.activeBadge}>
-              <Text style={styles.activeBadgeText}>DIPROSES</Text>
-            </View>
-          </View>
 
-          {/* Pelanggan */}
-          <View style={styles.infoBox}>
-            <View style={styles.customerIcon}>
-              <MaterialIcons name="person" size={20} color={Colors.primary} />
+            {/* Pelanggan */}
+            <View style={styles.infoBox}>
+              <View style={styles.customerIcon}>
+                <MaterialIcons name="person" size={20} color={Colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.smallLabel}>PELANGGAN</Text>
+                <Text style={styles.infoValue}>
+                  {order.customer?.name ?? "Pelanggan"} •{" "}
+                  {order.customer?.phone_number ?? "-"}
+                </Text>
+              </View>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.smallLabel}>PELANGGAN</Text>
-              <Text style={styles.infoValue}>
-                Budi Santoso • 0812-3456-7890
+
+            {/* Layanan & Berat */}
+            <View style={styles.gridRow}>
+              <View
+                style={[
+                  styles.infoBox,
+                  {
+                    flex: 1,
+                    flexDirection: "column",
+                    alignItems: "flex-start",
+                  },
+                ]}
+              >
+                <Text style={styles.smallLabel}>LAYANAN</Text>
+                <Text style={styles.gridValue}>
+                  {order.service?.service_name ?? "Layanan Laundry"}
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.infoBox,
+                  {
+                    flex: 1,
+                    flexDirection: "column",
+                    alignItems: "flex-start",
+                  },
+                ]}
+              >
+                <Text style={styles.smallLabel}>BERAT / JUMLAH</Text>
+                <Text style={styles.weightValue}>
+                  {order.weight_or_qty} {order.service?.unit ?? "kg"}
+                </Text>
+              </View>
+            </View>
+
+            {/* Total Harga */}
+            <View style={styles.totalRow}>
+              <View>
+                <Text style={styles.smallLabel}>TOTAL HARGA</Text>
+                <Text style={styles.subNote}>
+                  {order.is_delivery
+                    ? "Layanan Antar-Jemput"
+                    : "Ambil Sendiri di Gerai"}
+                </Text>
+              </View>
+              <Text style={styles.priceBig}>
+                {formatRupiah(order.total_price)}
               </Text>
             </View>
-          </View>
 
-          {/* Layanan & Berat */}
-          <View style={styles.gridRow}>
-            <View
-              style={[
-                styles.infoBox,
-                { flex: 1, flexDirection: "column", alignItems: "flex-start" },
-              ]}
-            >
-              <Text style={styles.smallLabel}>LAYANAN</Text>
-              <Text style={styles.gridValue}>Cuci Komplit Kiloan</Text>
-            </View>
-            <View
-              style={[
-                styles.infoBox,
-                { flex: 1, flexDirection: "column", alignItems: "flex-start" },
-              ]}
-            >
-              <Text style={styles.smallLabel}>BERAT / JUMLAH</Text>
-              <Text style={styles.weightValue}>3.5 kg</Text>
-            </View>
-          </View>
-
-          {/* Total Harga */}
-          <View style={styles.totalRow}>
-            <View>
-              <Text style={styles.smallLabel}>TOTAL HARGA</Text>
-              <Text style={styles.subNote}>Sudah termasuk antar-jemput</Text>
-            </View>
-            <Text style={styles.priceBig}>Rp 24.500</Text>
-          </View>
-
-          {/* Map Preview */}
-          <View style={{ gap: 6 }}>
-            <Text style={styles.smallLabel}>KOORDINAT PENGANTARAN</Text>
-            <View style={styles.mapBox}>
-              <Image
-                source={{
-                  uri: "https://lh3.googleusercontent.com/aida-public/AB6AXuCzLkmhqx8kyUYSMgQHAZg2qhnZiHS5bGGH4b-wSS2NdthhClEM2lqg1IIfc5PQs2Cbqm-x2UOo-f2L_r5Wg7iWyQnRhzNSFe8O1ZmNv-VOHp_cvnvalZMzzgDLFOtSv9BkmbjnZfo7Iu3BqAZ1Y9-jPXkdeyTly34dfVYE9FzzFjSQ4ZWtK7lKeacUD4S78u45KUsV88rqhOAdmRpNPWHyBH9Wn2WMoQPzEvPNsUDT",
-                }}
-                style={styles.mapImg}
-              />
-              <View style={styles.mapBadge}>
-                <MaterialIcons
-                  name="location-on"
-                  size={16}
-                  color={Colors.primary}
-                />
-                <Text style={styles.mapBadgeText}>
-                  Titik Antar Terkonfirmasi
-                </Text>
-              </View>
-            </View>
-          </View>
-        </View>
-
-        {/* Riwayat Status */}
-        <View style={{ gap: 10 }}>
-          <Text style={styles.sectionTitle}>Riwayat Status</Text>
-          <View style={styles.timelineCard}>
-            {/* Step 1 */}
-            <View style={styles.timelineItem}>
-              <View style={styles.timelineTrack}>
-                <View
-                  style={[
-                    styles.dotCircle,
-                    { backgroundColor: Colors.tertiary },
-                  ]}
-                >
-                  <MaterialIcons
-                    name="check"
-                    size={18}
-                    color={Colors.onTertiary}
-                  />
-                </View>
-                <View
-                  style={[
-                    styles.line,
-                    { backgroundColor: "rgba(86, 229, 169, 0.4)" },
-                  ]}
-                />
-              </View>
-              <View style={styles.timelineBody}>
-                <Text style={styles.stepTitle}>Antre</Text>
-                <Text style={styles.stepTime}>21 Nov, 08:30</Text>
-              </View>
-            </View>
-
-            {/* Step 2 */}
-            <View style={styles.timelineItem}>
-              <View style={styles.timelineTrack}>
-                <View
-                  style={[
-                    styles.dotCircle,
-                    { backgroundColor: Colors.primary },
-                  ]}
-                >
-                  <MaterialIcons
-                    name="local-laundry-service"
-                    size={18}
-                    color={Colors.onPrimary}
-                  />
-                </View>
-                <View style={styles.line} />
-              </View>
-              <View style={styles.timelineBody}>
-                <View
-                  style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
-                >
-                  <Text style={[styles.stepTitle, { color: Colors.primary }]}>
-                    Diproses
-                  </Text>
-                  <View style={styles.activeBadge}>
-                    <Text style={styles.activeBadgeText}>AKTIF</Text>
+            {/* Map Preview */}
+            {order.is_delivery &&
+              order.pickup_latitude !== null &&
+              order.pickup_longitude !== null && (
+                <View style={{ gap: 6 }}>
+                  <Text style={styles.smallLabel}>KOORDINAT PENGANTARAN</Text>
+                  <View style={styles.mapBox}>
+                    <MapView
+                      style={styles.mapImg}
+                      initialRegion={{
+                        latitude: order.pickup_latitude,
+                        longitude: order.pickup_longitude,
+                        latitudeDelta: 0.004,
+                        longitudeDelta: 0.004,
+                      }}
+                      scrollEnabled={false}
+                      zoomEnabled={false}
+                    >
+                      <Marker
+                        coordinate={{
+                          latitude: order.pickup_latitude,
+                          longitude: order.pickup_longitude,
+                        }}
+                      />
+                    </MapView>
+                    <View style={styles.mapBadge}>
+                      <MaterialIcons
+                        name="location-on"
+                        size={16}
+                        color={Colors.primary}
+                      />
+                      <Text style={styles.mapBadgeText} numberOfLines={1}>
+                        {order.address_notes || "Titik Antar Terkonfirmasi"}
+                      </Text>
+                    </View>
                   </View>
                 </View>
-                <Text style={styles.stepTime}>
-                  21 Nov, 10:15 • Sedang dicuci & disetrika
-                </Text>
-              </View>
-            </View>
+              )}
+          </View>
 
-            {/* Step 3 */}
-            <View style={styles.timelineItem}>
-              <View style={styles.timelineTrack}>
-                <View style={styles.dotCircle}>
-                  <MaterialIcons
-                    name="inventory-2"
-                    size={18}
-                    color={Colors.onSurfaceVariant}
-                  />
-                </View>
-                <View style={styles.line} />
-              </View>
-              <View style={styles.timelineBody}>
-                <Text
-                  style={[styles.stepTitle, { color: Colors.onSurfaceVariant }]}
-                >
-                  Siap Diambil / Diantar
-                </Text>
-                <Text style={styles.stepMuted}>Menunggu proses selesai</Text>
-              </View>
-            </View>
+          {/* Riwayat Status */}
+          <View style={{ gap: 10 }}>
+            <Text style={styles.sectionTitle}>Riwayat Status</Text>
+            <View style={styles.timelineCard}>
+              {TIMELINE_STEPS.map((step, idx) => {
+                const isDone = idx < currentIdx;
+                const isActive = idx === currentIdx;
+                const logTime = getLogTime(step.key);
+                const isLast = idx === TIMELINE_STEPS.length - 1;
 
-            {/* Step 4 */}
-            <View style={styles.timelineItem}>
-              <View style={styles.timelineTrack}>
-                <View style={styles.dotCircle}>
-                  <MaterialIcons
-                    name="verified"
-                    size={18}
-                    color={Colors.onSurfaceVariant}
-                  />
-                </View>
-              </View>
-              <View style={[styles.timelineBody, { paddingBottom: 0 }]}>
-                <Text
-                  style={[styles.stepTitle, { color: Colors.onSurfaceVariant }]}
-                >
-                  Selesai
-                </Text>
-                <Text style={styles.stepMuted}>Menunggu konfirmasi</Text>
-              </View>
+                return (
+                  <View key={step.key} style={styles.timelineItem}>
+                    <View style={styles.timelineTrack}>
+                      <View
+                        style={[
+                          styles.dotCircle,
+                          isDone && { backgroundColor: Colors.tertiary },
+                          isActive && { backgroundColor: Colors.primary },
+                        ]}
+                      >
+                        <MaterialIcons
+                          name={isDone ? "check" : step.icon}
+                          size={18}
+                          color={
+                            isDone
+                              ? Colors.onTertiary
+                              : isActive
+                                ? Colors.onPrimary
+                                : Colors.onSurfaceVariant
+                          }
+                        />
+                      </View>
+                      {!isLast && (
+                        <View
+                          style={[
+                            styles.line,
+                            isDone && {
+                              backgroundColor: "rgba(86, 229, 169, 0.4)",
+                            },
+                          ]}
+                        />
+                      )}
+                    </View>
+                    <View
+                      style={[
+                        styles.timelineBody,
+                        isLast && { paddingBottom: 0 },
+                      ]}
+                    >
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 8,
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.stepTitle,
+                            isActive && { color: Colors.primary },
+                            !isDone &&
+                              !isActive && { color: Colors.onSurfaceVariant },
+                          ]}
+                        >
+                          {step.title}
+                        </Text>
+                        {isActive && (
+                          <View style={styles.activeBadge}>
+                            <Text style={styles.activeBadgeText}>AKTIF</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text
+                        style={logTime ? styles.stepTime : styles.stepMuted}
+                      >
+                        {logTime ?? step.mutedDesc}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })}
             </View>
           </View>
-        </View>
 
-        {/* WhatsApp CTA */}
-        <TouchableOpacity
-          style={styles.waBtn}
-          activeOpacity={0.85}
-          onPress={handleWhatsApp}
-        >
-          <MaterialIcons name="chat" size={20} color={Colors.onTertiary} />
-          <Text style={styles.waBtnText}>Hubungi Admin via WhatsApp</Text>
-        </TouchableOpacity>
-      </ScrollView>
+          {/* WhatsApp CTA */}
+          <TouchableOpacity
+            style={styles.waBtn}
+            activeOpacity={0.85}
+            onPress={handleWhatsApp}
+          >
+            <MaterialIcons name="chat" size={20} color={Colors.onTertiary} />
+            <Text style={styles.waBtnText}>Hubungi Admin via WhatsApp</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.surface },
+  loadingWrap: { flex: 1, alignItems: "center", justifyContent: "center" },
   header: {
     height: 64,
     paddingHorizontal: 20,
@@ -371,7 +480,7 @@ const styles = StyleSheet.create({
   subNote: { fontSize: 12, color: Colors.onSurfaceVariant, marginTop: 2 },
   priceBig: { fontSize: 24, fontWeight: "700", color: Colors.primary },
   mapBox: {
-    height: 128,
+    height: 148,
     borderRadius: 16,
     overflow: "hidden",
     backgroundColor: Colors.surfaceContainerHighest,
@@ -381,6 +490,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     bottom: 8,
     left: 8,
+    right: 8,
     backgroundColor: "rgba(23, 31, 51, 0.9)",
     borderRadius: 999,
     paddingHorizontal: 10,
@@ -389,7 +499,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 4,
   },
-  mapBadgeText: { fontSize: 11, fontWeight: "700", color: Colors.onSurface },
+  mapBadgeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: Colors.onSurface,
+    flex: 1,
+  },
   sectionTitle: { fontSize: 18, fontWeight: "600", color: Colors.onSurface },
   timelineCard: {
     backgroundColor: Colors.surfaceContainer,

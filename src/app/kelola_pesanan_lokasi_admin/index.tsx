@@ -1,9 +1,16 @@
+import { ordersApi } from "@/api/endpoint";
+import { useNetworkStatus } from "@/hooks/useNetworkStatus";
+import type { OrderDTO, OrderStatus } from "@/types/api";
+import { openExternalNavigation, openWhatsAppChat } from "@/utils/deepLinking";
 import { MaterialIcons } from "@expo/vector-icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
-import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useState } from "react";
 import {
-  Linking,
+  ActivityIndicator,
+  Alert,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,42 +21,98 @@ import MapView, { Marker } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Colors } from "../../constants/theme";
 
-const STATUS_STEPS = [
-  { label: "Antre", icon: "hourglass-top" as const },
-  { label: "Diproses", icon: "sync" as const },
-  { label: "Siap Diambil / Diantar", icon: "local-shipping" as const },
-  { label: "Selesai", icon: "check-circle" as const },
+const STATUS_STEPS: {
+  key: OrderStatus;
+  label: string;
+  icon: keyof typeof MaterialIcons.glyphMap;
+}[] = [
+  { key: "queued", label: "Antre", icon: "hourglass-top" },
+  { key: "processing", label: "Diproses", icon: "sync" },
+  { key: "ready", label: "Siap Diambil / Diantar", icon: "local-shipping" },
+  { key: "completed", label: "Selesai", icon: "check-circle" },
 ];
 
-const TARGET_LOCATION = {
-  latitude: -7.9151686,
-  longitude: 112.5944006,
-  latitudeDelta: 0.005,
-  longitudeDelta: 0.005,
+const STATUS_LABEL: Record<OrderStatus, string> = {
+  queued: "ANTRE",
+  processing: "DIPROSES",
+  ready: "SIAP",
+  completed: "SELESAI",
 };
 
-const MAPS_URL = "https://maps.app.goo.gl/1ayonmxmjreaozc4A?g_st=aw";
+const formatRupiah = (val: number) =>
+  "Rp " + Math.round(val).toLocaleString("id-ID");
+
+const getInitials = (name?: string) => {
+  if (!name) return "PL";
+  const parts = name.trim().split(/\s+/);
+  return parts
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? "")
+    .join("");
+};
 
 export default function KelolaPesananLokasiAdminScreen() {
   const router = useRouter();
-  const [selectedStatus, setSelectedStatus] = useState("Diproses");
-  const [savedStatus, setSavedStatus] = useState("Diproses");
+  const queryClient = useQueryClient();
+  const { id } = useLocalSearchParams<{ id?: string }>();
+  const orderId = Number(id);
+  const { isOffline } = useNetworkStatus();
+
+  const [selectedStatus, setSelectedStatus] = useState<OrderStatus>("queued");
   const [toastText, setToastText] = useState("");
+
+  const {
+    data: order,
+    isLoading,
+    isRefetching,
+    refetch,
+  } = useQuery<OrderDTO>({
+    queryKey: ["order", orderId],
+    queryFn: () => ordersApi.getById(orderId),
+    enabled: Number.isFinite(orderId) && orderId > 0,
+  });
+
+  useEffect(() => {
+    if (order) {
+      setSelectedStatus(order.status);
+    }
+  }, [order]);
 
   const showToast = (msg: string) => {
     setToastText(msg);
     setTimeout(() => setToastText(""), 2500);
   };
 
+  const updateStatusMutation = useMutation({
+    mutationFn: (newStatus: OrderStatus) =>
+      ordersApi.updateStatus(orderId, newStatus),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["order", orderId], updated);
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      showToast(
+        `Status "${STATUS_LABEL[updated.status]}" disimpan & notifikasi terkirim!`,
+      );
+    },
+    onError: () => {
+      Alert.alert("Gagal", "Tidak dapat memperbarui status pesanan.");
+    },
+  });
+
   const handleCopy = async () => {
-    await Clipboard.setStringAsync("ML-20261121-001");
-    showToast("Kode pesanan ML-20261121-001 disalin");
+    if (!order) return;
+    await Clipboard.setStringAsync(order.order_code);
+    showToast(`Kode pesanan ${order.order_code} disalin`);
   };
 
   const handleSaveStatus = () => {
-    setSavedStatus(selectedStatus);
-    showToast(`Status "${selectedStatus}" disimpan & notifikasi terkirim!`);
+    if (!order || selectedStatus === order.status) return;
+    updateStatusMutation.mutate(selectedStatus);
   };
+
+  const hasCoords =
+    order?.is_delivery &&
+    order.pickup_latitude !== null &&
+    order.pickup_longitude !== null;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -63,231 +126,329 @@ export default function KelolaPesananLokasiAdminScreen() {
           />
         </TouchableOpacity>
         <Text style={styles.headerTitle} numberOfLines={1}>
-          Admin Order Management & Location Action
+          Kelola Pesanan & Lokasi
         </Text>
         <View style={styles.avatarCircle}>
           <MaterialIcons name="person" size={18} color={Colors.onPrimary} />
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Order Summary Card */}
-        <View style={styles.card}>
-          <View style={styles.topRow}>
-            <View>
-              <Text style={styles.smallLabel}>KODE PESANAN</Text>
-              <View style={styles.codeRow}>
-                <Text style={styles.codeText}>ML-20261121-001</Text>
-                <TouchableOpacity style={styles.copyBtn} onPress={handleCopy}>
-                  <MaterialIcons
-                    name="content-copy"
-                    size={16}
-                    color={Colors.onSurfaceVariant}
-                  />
-                </TouchableOpacity>
+      {isLoading || !order ? (
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator size="large" color={Colors.primary} />
+        </View>
+      ) : (
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefetching}
+              onRefresh={() => void refetch()}
+              tintColor={Colors.primary}
+            />
+          }
+        >
+          {/* Order Summary Card */}
+          <View style={styles.card}>
+            <View style={styles.topRow}>
+              <View>
+                <Text style={styles.smallLabel}>KODE PESANAN</Text>
+                <View style={styles.codeRow}>
+                  <Text style={styles.codeText}>{order.order_code}</Text>
+                  <TouchableOpacity style={styles.copyBtn} onPress={handleCopy}>
+                    <MaterialIcons
+                      name="content-copy"
+                      size={16}
+                      color={Colors.onSurfaceVariant}
+                    />
+                  </TouchableOpacity>
+                </View>
               </View>
-            </View>
-            <View
-              style={[
-                styles.statusBadge,
-                savedStatus === "Selesai" && {
-                  backgroundColor: "rgba(86, 229, 169, 0.15)",
-                },
-              ]}
-            >
-              <Text
+              <View
                 style={[
-                  styles.statusBadgeText,
-                  savedStatus === "Selesai" && { color: Colors.tertiary },
+                  styles.statusBadge,
+                  order.status === "completed" && {
+                    backgroundColor: "rgba(86, 229, 169, 0.15)",
+                  },
                 ]}
               >
-                {savedStatus.toUpperCase()}
-              </Text>
+                <Text
+                  style={[
+                    styles.statusBadgeText,
+                    order.status === "completed" && { color: Colors.tertiary },
+                  ]}
+                >
+                  {STATUS_LABEL[order.status]}
+                </Text>
+              </View>
+            </View>
+
+            {/* Customer Info */}
+            <View style={styles.customerBox}>
+              <View style={styles.initialsCircle}>
+                <Text style={styles.initialsText}>
+                  {getInitials(order.customer?.name)}
+                </Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.customerName}>
+                  {order.customer?.name ?? "Pelanggan"}
+                </Text>
+                <Text style={styles.customerMeta}>
+                  {order.customer?.phone_number ?? "-"} •{" "}
+                  {order.is_delivery ? "Antar Jemput" : "Ambil Sendiri"}
+                </Text>
+              </View>
+            </View>
+
+            {/* Digital Receipt Breakdown */}
+            <View style={styles.receiptBox}>
+              <View style={styles.receiptHeader}>
+                <Text style={styles.smallLabel}>RINCIAN STRUK DIGITAL</Text>
+              </View>
+              <View style={styles.receiptRow}>
+                <View
+                  style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+                >
+                  <MaterialIcons
+                    name="local-laundry-service"
+                    size={20}
+                    color={Colors.primary}
+                  />
+                  <Text style={styles.receiptService}>
+                    {order.service?.service_name ?? "Layanan"} •{" "}
+                    {order.weight_or_qty} {order.service?.unit ?? "kg"}
+                  </Text>
+                </View>
+                <Text style={styles.receiptPrice}>
+                  {formatRupiah(order.total_price)}
+                </Text>
+              </View>
             </View>
           </View>
 
-          {/* Customer Info */}
-          <View style={styles.customerBox}>
-            <View style={styles.initialsCircle}>
-              <Text style={styles.initialsText}>BS</Text>
+          {/* Quick Status Update Control */}
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardTitle}>Perbarui Status Cucian</Text>
+              <Text style={styles.cardSub}>Pilih tahap</Text>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.customerName}>Budi Santoso</Text>
-              <Text style={styles.customerMeta}>
-                0812-3456-7890 • Antar Jemput
-              </Text>
+
+            <View style={styles.statusGrid}>
+              {STATUS_STEPS.map((st) => {
+                const active = selectedStatus === st.key;
+                const isDone = active && st.key === "completed";
+                return (
+                  <TouchableOpacity
+                    key={st.key}
+                    style={[
+                      styles.statusOption,
+                      active && {
+                        backgroundColor: isDone
+                          ? Colors.tertiary
+                          : Colors.primary,
+                      },
+                    ]}
+                    onPress={() => setSelectedStatus(st.key)}
+                  >
+                    <MaterialIcons
+                      name={st.icon}
+                      size={20}
+                      color={
+                        active
+                          ? isDone
+                            ? Colors.onTertiary
+                            : Colors.onPrimary
+                          : Colors.onSurfaceVariant
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.statusOptionText,
+                        active && {
+                          color: isDone ? Colors.onTertiary : Colors.onPrimary,
+                        },
+                      ]}
+                    >
+                      {st.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
+
             <TouchableOpacity
-              style={styles.callBtn}
-              onPress={() => Linking.openURL("tel:081234567890")}
+              style={[
+                styles.saveBtn,
+                (isOffline ||
+                  updateStatusMutation.isPending ||
+                  selectedStatus === order.status) && { opacity: 0.6 },
+              ]}
+              disabled={
+                isOffline ||
+                updateStatusMutation.isPending ||
+                selectedStatus === order.status
+              }
+              onPress={handleSaveStatus}
             >
-              <MaterialIcons name="call" size={20} color={Colors.primary} />
+              {updateStatusMutation.isPending ? (
+                <ActivityIndicator
+                  size="small"
+                  color={Colors.onPrimaryContainer}
+                />
+              ) : (
+                <>
+                  <MaterialIcons
+                    name="notifications-active"
+                    size={20}
+                    color={Colors.onPrimaryContainer}
+                  />
+                  <Text style={styles.saveBtnText}>
+                    Simpan & Kirim Notifikasi
+                  </Text>
+                </>
+              )}
             </TouchableOpacity>
           </View>
 
-          {/* Digital Receipt Breakdown */}
-          <View style={styles.receiptBox}>
-            <View style={styles.receiptHeader}>
-              <Text style={styles.smallLabel}>RINCIAN STRUK DIGITAL</Text>
-              <Text style={styles.paidLabel}>Lunas</Text>
-            </View>
-            <View style={styles.receiptRow}>
+          {/* Customer Location Card */}
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
               <View
-                style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+                style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
               >
                 <MaterialIcons
-                  name="local-laundry-service"
-                  size={20}
+                  name="location-on"
+                  size={22}
                   color={Colors.primary}
                 />
-                <Text style={styles.receiptService}>Cuci Komplit • 4 kg</Text>
+                <Text style={styles.cardTitle}>Lokasi Pengantaran</Text>
               </View>
-              <Text style={styles.receiptPrice}>Rp 28.000</Text>
+              {hasCoords && (
+                <View style={styles.coordChip}>
+                  <Text style={styles.coordText}>
+                    {order.pickup_latitude!.toFixed(4)},{" "}
+                    {order.pickup_longitude!.toFixed(4)}
+                  </Text>
+                </View>
+              )}
             </View>
-            <View style={styles.receiptFooter}>
-              <Text style={styles.estLabel}>Estimasi Selesai</Text>
-              <Text style={styles.estLabel}>Hari ini, 17:30 WIB</Text>
-            </View>
-          </View>
-        </View>
 
-        {/* Quick Status Update Control */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>Perbarui Status Cucian</Text>
-            <Text style={styles.cardSub}>Pilih tahap</Text>
-          </View>
-
-          <View style={styles.statusGrid}>
-            {STATUS_STEPS.map((st) => {
-              const active = selectedStatus === st.label;
-              const isDone = active && st.label === "Selesai";
-              return (
+            {hasCoords ? (
+              <>
                 <TouchableOpacity
-                  key={st.label}
-                  style={[
-                    styles.statusOption,
-                    active && {
-                      backgroundColor: isDone
-                        ? Colors.tertiary
-                        : Colors.primary,
-                    },
-                  ]}
-                  onPress={() => setSelectedStatus(st.label)}
+                  activeOpacity={0.9}
+                  style={styles.mapPreview}
+                  onPress={() =>
+                    openExternalNavigation(
+                      order.pickup_latitude!,
+                      order.pickup_longitude!,
+                      order.customer?.name ?? "Titik Jemput/Antar",
+                    )
+                  }
+                >
+                  <MapView
+                    style={styles.mapImage}
+                    initialRegion={{
+                      latitude: order.pickup_latitude!,
+                      longitude: order.pickup_longitude!,
+                      latitudeDelta: 0.005,
+                      longitudeDelta: 0.005,
+                    }}
+                    scrollEnabled={false}
+                    zoomEnabled={false}
+                    rotateEnabled={false}
+                    pitchEnabled={false}
+                    pointerEvents="none"
+                  >
+                    <Marker
+                      coordinate={{
+                        latitude: order.pickup_latitude!,
+                        longitude: order.pickup_longitude!,
+                      }}
+                      pinColor={Colors.primary}
+                    />
+                  </MapView>
+                  <View style={styles.verifiedPill}>
+                    <View style={styles.greenDot} />
+                    <Text style={styles.verifiedText}>
+                      Pin Pelanggan Terverifikasi
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+
+                <View style={styles.addressNote}>
+                  <MaterialIcons
+                    name="signpost"
+                    size={20}
+                    color={Colors.primary}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.smallLabel}>CATATAN ALAMAT</Text>
+                    <Text style={styles.noteBody}>
+                      {order.address_notes || "Tidak ada catatan alamat."}
+                    </Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  style={styles.mapsBtn}
+                  onPress={() =>
+                    openExternalNavigation(
+                      order.pickup_latitude!,
+                      order.pickup_longitude!,
+                      order.customer?.name ?? "Titik Jemput/Antar",
+                    )
+                  }
                 >
                   <MaterialIcons
-                    name={st.icon}
+                    name="directions"
                     size={20}
-                    color={
-                      active
-                        ? isDone
-                          ? Colors.onTertiary
-                          : Colors.onPrimary
-                        : Colors.onSurfaceVariant
-                    }
+                    color={Colors.onPrimary}
                   />
-                  <Text
-                    style={[
-                      styles.statusOptionText,
-                      active && {
-                        color: isDone ? Colors.onTertiary : Colors.onPrimary,
-                      },
-                    ]}
-                  >
-                    {st.label}
+                  <Text style={styles.mapsBtnText}>
+                    Buka di Google Maps / Navigasi
                   </Text>
                 </TouchableOpacity>
-              );
-            })}
+              </>
+            ) : (
+              <View style={styles.addressNote}>
+                <MaterialIcons
+                  name="storefront"
+                  size={20}
+                  color={Colors.onSurfaceVariant}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.smallLabel}>METODE</Text>
+                  <Text style={styles.noteBody}>
+                    Pelanggan memilih Ambil Sendiri di gerai.
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            {order.customer?.phone_number ? (
+              <TouchableOpacity
+                style={styles.waBtn}
+                onPress={() =>
+                  openWhatsAppChat(
+                    order.customer!.phone_number,
+                    order.order_code,
+                    `Halo ${order.customer?.name ?? ""}, pesanan MyLaundry *${order.order_code}* saat ini berstatus *${STATUS_LABEL[order.status]}*.`,
+                  )
+                }
+              >
+                <MaterialIcons
+                  name="chat"
+                  size={20}
+                  color={Colors.onTertiary}
+                />
+                <Text style={styles.waBtnText}>Chat WhatsApp Pelanggan</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
-
-          <TouchableOpacity style={styles.saveBtn} onPress={handleSaveStatus}>
-            <MaterialIcons
-              name="notifications-active"
-              size={20}
-              color={Colors.onPrimaryContainer}
-            />
-            <Text style={styles.saveBtnText}>Simpan & Kirim Notifikasi</Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Customer Location Card */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <View
-              style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
-            >
-              <MaterialIcons
-                name="location-on"
-                size={22}
-                color={Colors.primary}
-              />
-              <Text style={styles.cardTitle}>Lokasi Pengantaran</Text>
-            </View>
-            <View style={styles.coordChip}>
-              <Text style={styles.coordText}>-7.9133, 112.5841</Text>
-            </View>
-          </View>
-
-          <TouchableOpacity
-            activeOpacity={0.9}
-            style={styles.mapPreview}
-            onPress={() => Linking.openURL(MAPS_URL)}
-          >
-            <MapView
-              style={styles.mapImage}
-              initialRegion={TARGET_LOCATION}
-              scrollEnabled={false}
-              zoomEnabled={false}
-              rotateEnabled={false}
-              pitchEnabled={false}
-              pointerEvents="none"
-            >
-              <Marker coordinate={TARGET_LOCATION} pinColor={Colors.primary} />
-            </MapView>
-            <View style={styles.verifiedPill}>
-              <View style={styles.greenDot} />
-              <Text style={styles.verifiedText}>
-                Pin Pelanggan Terverifikasi
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <View style={styles.addressNote}>
-            <MaterialIcons name="signpost" size={20} color={Colors.primary} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.smallLabel}>CATATAN ALAMAT</Text>
-              <Text style={styles.noteBody}>Patokan: Depan gerbang pabrik</Text>
-            </View>
-          </View>
-
-          <TouchableOpacity
-            style={styles.mapsBtn}
-            onPress={() => Linking.openURL(MAPS_URL)}
-          >
-            <MaterialIcons
-              name="directions"
-              size={20}
-              color={Colors.onPrimary}
-            />
-            <Text style={styles.mapsBtnText}>
-              Buka di Google Maps / Navigasi
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.waBtn}
-            onPress={() =>
-              Linking.openURL(
-                "https://wa.me/6281234567890?text=Halo%20Budi%20Santoso%2C%20pesanan%20MyLaundry%20ML-20261121-001%20sedang%20kami%20proses.",
-              )
-            }
-          >
-            <MaterialIcons name="chat" size={20} color={Colors.onTertiary} />
-            <Text style={styles.waBtnText}>Chat WhatsApp Pelanggan</Text>
-          </TouchableOpacity>
-        </View>
-      </ScrollView>
+        </ScrollView>
+      )}
 
       {/* Toast Feedback */}
       {toastText ? (
@@ -308,6 +469,7 @@ export default function KelolaPesananLokasiAdminScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.surface },
+  loadingWrap: { flex: 1, alignItems: "center", justifyContent: "center" },
   header: {
     height: 64,
     paddingHorizontal: 20,
@@ -393,14 +555,6 @@ const styles = StyleSheet.create({
   },
   customerName: { fontSize: 15, fontWeight: "600", color: Colors.onSurface },
   customerMeta: { fontSize: 12, color: Colors.onSurfaceVariant, marginTop: 2 },
-  callBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: Colors.surfaceContainerHigh,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   receiptBox: {
     backgroundColor: Colors.surfaceContainerHigh,
     borderRadius: 14,
@@ -408,7 +562,6 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   receiptHeader: { flexDirection: "row", justifyContent: "space-between" },
-  paidLabel: { fontSize: 12, fontWeight: "600", color: Colors.tertiary },
   receiptRow: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -416,8 +569,6 @@ const styles = StyleSheet.create({
   },
   receiptService: { fontSize: 14, color: Colors.onSurface },
   receiptPrice: { fontSize: 15, fontWeight: "600", color: Colors.onSurface },
-  receiptFooter: { flexDirection: "row", justifyContent: "space-between" },
-  estLabel: { fontSize: 12, color: Colors.onSurfaceVariant },
   cardHeader: {
     flexDirection: "row",
     justifyContent: "space-between",

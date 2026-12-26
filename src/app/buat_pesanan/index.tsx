@@ -1,7 +1,9 @@
 import { MaterialIcons } from "@expo/vector-icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import axios from "axios";
 import * as Location from "expo-location";
 import { useRouter } from "expo-router";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -16,39 +18,9 @@ import {
 import MapView, { Region } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Colors } from "../../constants/theme";
-
-const SERVICES = [
-  {
-    id: "kiloan",
-    name: "Cuci Komplit Kiloan",
-    price: 7000,
-    unit: "kg",
-    est: "Est. 24 Jam",
-    defaultQty: 3.5,
-    step: 0.5,
-    icon: "local-laundry-service" as const,
-  },
-  {
-    id: "satuan",
-    name: "Cuci Satuan",
-    price: 15000,
-    unit: "pcs",
-    est: "Est. 48 Jam",
-    defaultQty: 2,
-    step: 1,
-    icon: "dry-cleaning" as const,
-  },
-  {
-    id: "kering",
-    name: "Cuci Kering",
-    price: 5000,
-    unit: "kg",
-    est: "Est. 12 Jam",
-    defaultQty: 3,
-    step: 0.5,
-    icon: "air" as const,
-  },
-];
+import { ordersApi, servicesApi } from "@/api/endpoint";
+import { useNetworkStatus } from "@/hooks/useNetworkStatus";
+import type { ServiceDTO } from "@/types/api";
 
 const INITIAL_REGION: Region = {
   latitude: -7.9132763,
@@ -57,12 +29,26 @@ const INITIAL_REGION: Region = {
   longitudeDelta: 0.005,
 };
 
+const formatRupiah = (val: number) =>
+  "Rp " + Math.round(val).toLocaleString("id-ID");
+
 export default function BuatPesananScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const mapRef = useRef<MapView | null>(null);
+  const { isOffline } = useNetworkStatus();
 
-  const [selectedService, setSelectedService] = useState(SERVICES[0]);
-  const [qty, setQty] = useState(SERVICES[0].defaultQty);
+  const { data: services = [], isLoading: loadingServices } = useQuery<
+    ServiceDTO[]
+  >({
+    queryKey: ["services"],
+    queryFn: () => servicesApi.getAll(),
+  });
+
+  const [selectedService, setSelectedService] = useState<ServiceDTO | null>(
+    null,
+  );
+  const [qty, setQty] = useState(1);
   const [isDelivery, setIsDelivery] = useState(true);
   const [region, setRegion] = useState<Region>(INITIAL_REGION);
   const [gpsLabel, setGpsLabel] = useState(
@@ -70,16 +56,26 @@ export default function BuatPesananScreen() {
   );
   const [loadingGps, setLoadingGps] = useState(false);
   const [addressDetail, setAddressDetail] = useState("");
-  const [submitted, setSubmitted] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
 
-  const handleSelectService = (srv: (typeof SERVICES)[0]) => {
+  useEffect(() => {
+    if (services.length > 0 && !selectedService) {
+      const first = services[0];
+      setSelectedService(first);
+      setQty(first.unit === "kg" ? 3 : 2);
+    }
+  }, [services, selectedService]);
+
+  const stepValue = selectedService?.unit === "kg" ? 0.5 : 1;
+
+  const handleSelectService = (srv: ServiceDTO) => {
     setSelectedService(srv);
-    setQty(srv.defaultQty);
+    setQty(srv.unit === "kg" ? 3 : 2);
   };
 
   const handleStep = (delta: number) => {
     const next = Math.round((qty + delta) * 10) / 10;
-    if (next >= selectedService.step) {
+    if (next >= stepValue) {
       setQty(next);
     }
   };
@@ -101,7 +97,7 @@ export default function BuatPesananScreen() {
         }
       }
     } catch {
-      // Fallback ke angka koordinat jika reverse geocode gagal/offline
+      // Fallback ke angka koordinat jika offline
     }
     setGpsLabel(`Titik: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
   };
@@ -149,14 +145,45 @@ export default function BuatPesananScreen() {
     );
   };
 
-  const formatRupiah = (val: number) =>
-    "Rp " + Math.round(val).toLocaleString("id-ID");
+  const createOrderMutation = useMutation({
+    mutationFn: () =>
+      ordersApi.create({
+        service_id: selectedService!.id,
+        weight_or_qty: qty,
+        is_delivery: isDelivery,
+        pickup_latitude: isDelivery ? region.latitude : null,
+        pickup_longitude: isDelivery ? region.longitude : null,
+        address_notes: isDelivery ? addressDetail.trim() : null,
+      }),
+    onSuccess: (createdOrder) => {
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      router.replace({
+        pathname: "/nota_digital_detail_pesanan",
+        params: { id: String(createdOrder.id) },
+      });
+    },
+    onError: (err) => {
+      if (axios.isAxiosError(err) && err.response?.status === 422) {
+        const msg =
+          err.response.data?.message || "Periksa kembali data pesanan Anda.";
+        setErrorMsg(msg);
+      } else {
+        setErrorMsg("Gagal membuat pesanan. Silakan coba lagi.");
+      }
+    },
+  });
 
   const handleCreateOrder = () => {
-    setSubmitted(true);
-    setTimeout(() => {
-      router.push("/nota_digital_detail_pesanan");
-    }, 800);
+    setErrorMsg("");
+    if (!selectedService) {
+      setErrorMsg("Pilih salah satu layanan terlebih dahulu.");
+      return;
+    }
+    if (isDelivery && !addressDetail.trim()) {
+      setErrorMsg("Detail alamat / patokan wajib diisi untuk antar-jemput.");
+      return;
+    }
+    createOrderMutation.mutate();
   };
 
   return (
@@ -171,7 +198,7 @@ export default function BuatPesananScreen() {
           />
         </TouchableOpacity>
         <Text style={styles.headerTitle} numberOfLines={1}>
-          Create New Order & Gps Pin Point
+          Buat Pesanan Baru
         </Text>
         <View style={styles.avatarCircle}>
           <MaterialIcons name="person" size={18} color={Colors.onPrimary} />
@@ -186,110 +213,129 @@ export default function BuatPesananScreen() {
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Pilih Layanan</Text>
-            <Text style={styles.badgeText}>3 TERSEDIA</Text>
+            <Text style={styles.badgeText}>{services.length} TERSEDIA</Text>
           </View>
 
-          {SERVICES.map((srv) => {
-            const active = srv.id === selectedService.id;
-            return (
-              <TouchableOpacity
-                key={srv.id}
-                style={[styles.serviceCard, active && styles.serviceCardActive]}
-                activeOpacity={0.85}
-                onPress={() => handleSelectService(srv)}
-              >
-                <View style={styles.serviceLeft}>
-                  <View
-                    style={[
-                      styles.serviceIcon,
-                      active && styles.serviceIconActive,
-                    ]}
-                  >
-                    <MaterialIcons
-                      name={srv.icon}
-                      size={24}
-                      color={
-                        active ? Colors.onPrimary : Colors.onSurfaceVariant
-                      }
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.serviceName}>{srv.name}</Text>
-                    <View style={styles.serviceMeta}>
-                      <Text
-                        style={[
-                          styles.servicePrice,
-                          active && { color: Colors.primary },
-                        ]}
-                      >
-                        {formatRupiah(srv.price)}/{srv.unit}
-                      </Text>
-                      <View style={styles.dot} />
-                      <Text style={styles.serviceEst}>{srv.est}</Text>
+          {loadingServices ? (
+            <ActivityIndicator size="small" color={Colors.primary} />
+          ) : (
+            services.map((srv) => {
+              const active = srv.id === selectedService?.id;
+              return (
+                <TouchableOpacity
+                  key={srv.id}
+                  style={[
+                    styles.serviceCard,
+                    active && styles.serviceCardActive,
+                  ]}
+                  activeOpacity={0.85}
+                  onPress={() => handleSelectService(srv)}
+                >
+                  <View style={styles.serviceLeft}>
+                    <View
+                      style={[
+                        styles.serviceIcon,
+                        active && styles.serviceIconActive,
+                      ]}
+                    >
+                      <MaterialIcons
+                        name={
+                          srv.unit === "pcs"
+                            ? "dry-cleaning"
+                            : "local-laundry-service"
+                        }
+                        size={24}
+                        color={
+                          active ? Colors.onPrimary : Colors.onSurfaceVariant
+                        }
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.serviceName}>{srv.service_name}</Text>
+                      <View style={styles.serviceMeta}>
+                        <Text
+                          style={[
+                            styles.servicePrice,
+                            active && { color: Colors.primary },
+                          ]}
+                        >
+                          {formatRupiah(srv.price_per_unit)}/{srv.unit}
+                        </Text>
+                        <View style={styles.dot} />
+                        <Text style={styles.serviceEst}>
+                          Est. {srv.estimated_hours} Jam
+                        </Text>
+                      </View>
                     </View>
                   </View>
-                </View>
-                <View
-                  style={[
-                    styles.checkCircle,
-                    active && styles.checkCircleActive,
-                  ]}
-                >
-                  {active && (
-                    <MaterialIcons
-                      name="check"
-                      size={16}
-                      color={Colors.onPrimary}
-                    />
-                  )}
-                </View>
-              </TouchableOpacity>
-            );
-          })}
+                  <View
+                    style={[
+                      styles.checkCircle,
+                      active && styles.checkCircleActive,
+                    ]}
+                  >
+                    {active && (
+                      <MaterialIcons
+                        name="check"
+                        size={16}
+                        color={Colors.onPrimary}
+                      />
+                    )}
+                  </View>
+                </TouchableOpacity>
+              );
+            })
+          )}
         </View>
 
         {/* Quantity Stepper & Total */}
-        <View style={styles.card}>
-          <View style={styles.stepperRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.cardTitle}>Perkiraan Berat / Jumlah</Text>
-              <Text style={styles.cardSub}>
-                Ditimbang ulang saat penjemputan
+        {selectedService && (
+          <View style={styles.card}>
+            <View style={styles.stepperRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardTitle}>Perkiraan Berat / Jumlah</Text>
+                <Text style={styles.cardSub}>
+                  Ditimbang ulang saat penjemputan
+                </Text>
+              </View>
+              <View style={styles.stepperBox}>
+                <TouchableOpacity
+                  style={styles.stepBtn}
+                  onPress={() => handleStep(-stepValue)}
+                >
+                  <MaterialIcons
+                    name="remove"
+                    size={20}
+                    color={Colors.onSurface}
+                  />
+                </TouchableOpacity>
+                <View style={styles.qtyDisplay}>
+                  <Text style={styles.qtyText}>
+                    {Number.isInteger(qty) ? qty : qty.toFixed(1)}
+                  </Text>
+                  <Text style={styles.unitText}>{selectedService.unit}</Text>
+                </View>
+                <TouchableOpacity
+                  style={[styles.stepBtn, { backgroundColor: Colors.primary }]}
+                  onPress={() => handleStep(stepValue)}
+                >
+                  <MaterialIcons
+                    name="add"
+                    size={20}
+                    color={Colors.onPrimary}
+                  />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            <View style={styles.totalBox}>
+              <Text style={styles.totalLabel}>Total Estimasi Biaya</Text>
+              <Text style={styles.totalValue}>
+                {formatRupiah(qty * selectedService.price_per_unit)}
               </Text>
             </View>
-            <View style={styles.stepperBox}>
-              <TouchableOpacity
-                style={styles.stepBtn}
-                onPress={() => handleStep(-selectedService.step)}
-              >
-                <MaterialIcons
-                  name="remove"
-                  size={20}
-                  color={Colors.onSurface}
-                />
-              </TouchableOpacity>
-              <View style={styles.qtyDisplay}>
-                <Text style={styles.qtyText}>
-                  {Number.isInteger(qty) ? qty : qty.toFixed(1)}
-                </Text>
-                <Text style={styles.unitText}>{selectedService.unit}</Text>
-              </View>
-              <TouchableOpacity
-                style={[styles.stepBtn, { backgroundColor: Colors.primary }]}
-                onPress={() => handleStep(selectedService.step)}
-              >
-                <MaterialIcons name="add" size={20} color={Colors.onPrimary} />
-              </TouchableOpacity>
-            </View>
           </View>
-
-          <View style={styles.totalBox}>
-            <Text style={styles.totalLabel}>Total Estimasi Biaya</Text>
-            <Text style={styles.totalValue}>
-              {formatRupiah(qty * selectedService.price)}
-            </Text>
-          </View>
-        </View>
+        )}
 
         {/* Delivery Toggle */}
         <View style={styles.deliveryCard}>
@@ -394,24 +440,34 @@ export default function BuatPesananScreen() {
           </View>
         )}
 
+        {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
+
         {/* Submit CTA */}
         <TouchableOpacity
-          style={styles.submitBtn}
+          style={[
+            styles.submitBtn,
+            (createOrderMutation.isPending || isOffline || !selectedService) &&
+              styles.submitBtnDisabled,
+          ]}
           activeOpacity={0.85}
+          disabled={
+            createOrderMutation.isPending || isOffline || !selectedService
+          }
           onPress={handleCreateOrder}
         >
-          <MaterialIcons
-            name="receipt-long"
-            size={22}
-            color={Colors.onPrimary}
-          />
-          <Text style={styles.submitBtnText}>Buat Pesanan Digital</Text>
+          {createOrderMutation.isPending ? (
+            <ActivityIndicator size="small" color={Colors.onPrimary} />
+          ) : (
+            <>
+              <MaterialIcons
+                name="receipt-long"
+                size={22}
+                color={Colors.onPrimary}
+              />
+              <Text style={styles.submitBtnText}>Buat Pesanan Digital</Text>
+            </>
+          )}
         </TouchableOpacity>
-        {submitted && (
-          <Text style={styles.feedbackText}>
-            Pesanan digital berhasil dibuat! Mengalihkan ke ringkasan...
-          </Text>
-        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -637,6 +693,7 @@ const styles = StyleSheet.create({
     minHeight: 84,
     textAlignVertical: "top",
   },
+  errorText: { fontSize: 12, color: Colors.error, textAlign: "center" },
   submitBtn: {
     height: 54,
     borderRadius: 999,
@@ -646,6 +703,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
+  submitBtnDisabled: { opacity: 0.6 },
   submitBtnText: { fontSize: 15, fontWeight: "600", color: Colors.onPrimary },
-  feedbackText: { textAlign: "center", fontSize: 12, color: Colors.tertiary },
 });

@@ -1,42 +1,85 @@
+import { useAuth } from "@/context/AuthContext";
+import { useNetworkStatus } from "@/hooks/useNetworkStatus";
 import { MaterialIcons } from "@expo/vector-icons";
+import axios from "axios";
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View,
+  ActivityIndicator,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Colors } from "../../constants/theme";
 
 export default function DaftarAkunBaruScreen() {
   const router = useRouter();
+  const { register } = useAuth();
+  const { isOffline } = useNetworkStatus();
+
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [errorMsg, setErrorMsg] = useState("");
 
-  const handleRegister = () => {
+  const handleRegister = async () => {
     setErrorMsg("");
-    if (!fullName.trim() || !phone.trim()) {
-      setErrorMsg("Nama lengkap dan nomor WhatsApp wajib diisi.");
+    setFieldErrors({});
+
+    if (!fullName.trim()) {
+      setFieldErrors({ name: ["Nama lengkap wajib diisi."] });
+      return;
+    }
+    if (!phone.trim()) {
+      setFieldErrors({ phone_number: ["Nomor WhatsApp wajib diisi."] });
       return;
     }
     if (password.length < 6) {
-      setErrorMsg("Kata sandi minimal 6 karakter.");
+      setFieldErrors({ password: ["Kata sandi minimal 6 karakter."] });
       return;
     }
     if (password !== confirmPassword) {
       setErrorMsg("Konfirmasi kata sandi tidak cocok.");
       return;
     }
-    router.push("/beranda_pelanggan");
+
+    setIsSubmitting(true);
+    try {
+      await register(fullName.trim(), phone.trim(), password);
+      // Auto-login langsung ke beranda pelanggan
+      router.replace("/beranda_pelanggan");
+    } catch (err) {
+      if (axios.isAxiosError(err)) {
+        const status = err.response?.status;
+        if (status === 422) {
+          const errors = err.response?.data?.errors ?? {};
+          setFieldErrors(errors);
+          if (Object.keys(errors).length === 0) {
+            setErrorMsg(
+              err.response?.data?.message ||
+                "Data yang dimasukkan tidak valid.",
+            );
+          }
+        } else if (status === 500 || status === 503) {
+          setErrorMsg("Terjadi gangguan pada server. Silakan coba lagi.");
+        } else {
+          setErrorMsg("Gagal terhubung ke server. Periksa koneksi Anda.");
+        }
+      } else {
+        setErrorMsg("Terjadi kesalahan yang tidak terduga.");
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -79,6 +122,9 @@ export default function DaftarAkunBaruScreen() {
                 onChangeText={setFullName}
               />
             </View>
+            {fieldErrors.name?.[0] ? (
+              <Text style={styles.errorText}>{fieldErrors.name[0]}</Text>
+            ) : null}
           </View>
 
           <View style={styles.fieldGroup}>
@@ -102,6 +148,11 @@ export default function DaftarAkunBaruScreen() {
                 onChangeText={setPhone}
               />
             </View>
+            {fieldErrors.phone_number?.[0] ? (
+              <Text style={styles.errorText}>
+                {fieldErrors.phone_number[0]}
+              </Text>
+            ) : null}
           </View>
 
           <View style={styles.fieldGroup}>
@@ -132,6 +183,9 @@ export default function DaftarAkunBaruScreen() {
                 />
               </TouchableOpacity>
             </View>
+            {fieldErrors.password?.[0] ? (
+              <Text style={styles.errorText}>{fieldErrors.password[0]}</Text>
+            ) : null}
           </View>
 
           <View style={styles.fieldGroup}>
@@ -166,16 +220,26 @@ export default function DaftarAkunBaruScreen() {
           </View>
 
           <TouchableOpacity
-            style={styles.submitBtn}
+            style={[
+              styles.submitBtn,
+              (isSubmitting || isOffline) && styles.submitBtnDisabled,
+            ]}
             activeOpacity={0.85}
+            disabled={isSubmitting || isOffline}
             onPress={handleRegister}
           >
-            <Text style={styles.submitBtnText}>Daftar Akun</Text>
-            <MaterialIcons
-              name="arrow-forward"
-              size={20}
-              color={Colors.onPrimary}
-            />
+            {isSubmitting ? (
+              <ActivityIndicator size="small" color={Colors.onPrimary} />
+            ) : (
+              <>
+                <Text style={styles.submitBtnText}>Daftar Akun</Text>
+                <MaterialIcons
+                  name="arrow-forward"
+                  size={20}
+                  color={Colors.onPrimary}
+                />
+              </>
+            )}
           </TouchableOpacity>
 
           <View style={styles.loginRow}>
@@ -265,6 +329,7 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 12,
   },
+  submitBtnDisabled: { opacity: 0.6 },
   submitBtnText: { fontSize: 15, fontWeight: "600", color: Colors.onPrimary },
   loginRow: {
     flexDirection: "row",
